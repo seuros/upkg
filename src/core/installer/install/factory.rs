@@ -7,7 +7,7 @@ use crate::core::cellar::materialize::Cellar;
 use crate::core::network::api::ApiClient;
 use crate::core::network::download::ParallelDownloader;
 use crate::core::storage::blob::BlobCache;
-use crate::core::storage::fs_util::{StoreContext, dir_paths, file_name_str};
+use crate::core::storage::fs_util::{ErrorContext, dir_paths, file_name_str};
 use crate::core::storage::receipt::scan_installed;
 use crate::core::storage::state_db::{InstalledPackage, InstalledPackageKind, StateDb};
 use crate::core::storage::store::Store;

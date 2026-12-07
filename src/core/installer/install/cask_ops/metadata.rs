@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::core::storage::fs_util::{StoreContext, dir_paths, file_name_str};
+use crate::core::storage::fs_util::{ErrorContext, dir_paths, file_name_str};
 use crate::types::Error;
 
 pub(in crate::core::installer::install) fn write_brew_cask_metadata(

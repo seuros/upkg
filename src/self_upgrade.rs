@@ -303,56 +303,41 @@ enum ArchiveKind {
 
 #[cfg(any(test, target_os = "macos", target_os = "linux"))]
 fn release_target() -> Option<ReleaseTarget> {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        return Some(ReleaseTarget {
-            triple: "aarch64-apple-darwin",
-            archive: ArchiveKind::TarGz,
-        });
-    }
-
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    {
-        return Some(ReleaseTarget {
-            triple: "x86_64-apple-darwin",
-            archive: ArchiveKind::TarGz,
-        });
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "gnu"))]
-    {
-        return Some(ReleaseTarget {
-            triple: "aarch64-unknown-linux-gnu",
-            archive: ArchiveKind::TarGz,
-        });
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-    {
-        return Some(ReleaseTarget {
-            triple: "x86_64-unknown-linux-gnu",
-            archive: ArchiveKind::TarGz,
-        });
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "musl"))]
-    {
-        return Some(ReleaseTarget {
-            triple: "x86_64-unknown-linux-musl",
-            archive: ArchiveKind::TarGz,
-        });
-    }
-
-    #[cfg(all(target_os = "linux", target_arch = "aarch64", target_env = "musl"))]
-    {
-        return Some(ReleaseTarget {
-            triple: "aarch64-unknown-linux-musl",
-            archive: ArchiveKind::TarGz,
-        });
-    }
-
-    #[allow(unreachable_code)]
-    None
+    let triple = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        "aarch64-apple-darwin"
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        "x86_64-apple-darwin"
+    } else if cfg!(all(
+        target_os = "linux",
+        target_arch = "aarch64",
+        target_env = "gnu"
+    )) {
+        "aarch64-unknown-linux-gnu"
+    } else if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "gnu"
+    )) {
+        "x86_64-unknown-linux-gnu"
+    } else if cfg!(all(
+        target_os = "linux",
+        target_arch = "x86_64",
+        target_env = "musl"
+    )) {
+        "x86_64-unknown-linux-musl"
+    } else if cfg!(all(
+        target_os = "linux",
+        target_arch = "aarch64",
+        target_env = "musl"
+    )) {
+        "aarch64-unknown-linux-musl"
+    } else {
+        return None;
+    };
+    Some(ReleaseTarget {
+        triple,
+        archive: ArchiveKind::TarGz,
+    })
 }
 
 #[cfg(any(test, target_os = "macos", target_os = "linux"))]

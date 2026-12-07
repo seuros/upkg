@@ -4,10 +4,12 @@ pub mod api;
 pub mod cache;
 #[path = "network/download.rs"]
 pub mod download;
+#[path = "network/retry.rs"]
+pub(crate) mod retry;
 #[path = "network/tap_formula.rs"]
 pub mod tap_formula;
 
-use rama::http::Response;
+use rama::http::{BodyExtractExt, Response};
 
 use crate::types::Error;
 
@@ -18,4 +20,13 @@ pub(crate) fn ensure_success(response: Response, what: &str) -> Result<Response,
         });
     }
     Ok(response)
+}
+
+pub(crate) async fn read_body(response: Response, what: &str) -> Result<String, Error> {
+    response
+        .try_into_string()
+        .await
+        .map_err(|e| Error::NetworkFailure {
+            message: format!("failed to read {what}: {e}"),
+        })
 }

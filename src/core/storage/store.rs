@@ -3,7 +3,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::core::extraction::extract::extract_archive;
-use crate::core::storage::fs_util::StoreContext;
+use crate::core::storage::fs_util::ErrorContext;
 use crate::types::Error;
 
 pub struct Store {

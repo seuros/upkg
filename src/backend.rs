@@ -48,6 +48,18 @@ pub(crate) trait PackageManager {
     }
 }
 
+/// The first of `managers` whose program is on `PATH`.
+#[cfg(any(target_os = "windows", target_os = "android"))]
+pub(crate) fn first_present<M: PackageManager>(
+    managers: impl IntoIterator<Item = M>,
+    missing: &'static str,
+) -> Result<M, UpkgError> {
+    managers
+        .into_iter()
+        .find(|manager| command_exists(manager.name()))
+        .ok_or(UpkgError::Unsupported(missing))
+}
+
 impl Backend {
     pub fn detect() -> Result<Self, UpkgError> {
         // Ravenports is cross-platform (DragonFlyBSD, FreeBSD, Linux, Solaris).

@@ -31,12 +31,12 @@ fn accepts_reviewed_formula_and_bottle_rebuilds() {
     assert_eq!(VERSION, format!("5.3.{}", PATCHES.len()));
 
     let plan = plan(Path::new("/tmp/bash"));
-    validate(&plan, FORMULA).unwrap();
+    REVIEWED.validate(&plan, FORMULA).unwrap();
     let rebuilt = FORMULA.replace(
         "class Bash < Formula",
         "class Bash < Formula\n  bottle do\n    sha256 arm64_sonoma: \"new-bottle\"\n  end",
     );
-    validate(&plan, &rebuilt).unwrap();
+    REVIEWED.validate(&plan, &rebuilt).unwrap();
 }
 
 #[rstest::rstest]
@@ -57,7 +57,7 @@ fn rejects_changed_formula_logic(#[case] from: &str, #[case] to: &str) {
     let changed = FORMULA.replace(from, to);
     assert_ne!(changed, FORMULA);
     assert_matches!(
-        validate(&plan(Path::new("/tmp/bash")), &changed),
+        REVIEWED.validate(&plan(Path::new("/tmp/bash")), &changed),
         Err(Error::UnsupportedFormula { .. })
     );
 }
@@ -66,13 +66,13 @@ fn rejects_changed_formula_logic(#[case] from: &str, #[case] to: &str) {
 fn rejects_changed_source_or_version() {
     let mut plan = plan(Path::new("/tmp/bash"));
     plan.version = "5.3.21".to_string();
-    assert!(validate(&plan, FORMULA).is_err());
+    assert!(REVIEWED.validate(&plan, FORMULA).is_err());
     plan.version = VERSION.to_string();
     plan.source_checksum = None;
-    assert!(validate(&plan, FORMULA).is_err());
+    assert!(REVIEWED.validate(&plan, FORMULA).is_err());
     plan.source_checksum = Some(SOURCE_SHA256.to_string());
     plan.formula_name = "zsh".to_string();
-    assert!(validate(&plan, FORMULA).is_err());
+    assert!(REVIEWED.validate(&plan, FORMULA).is_err());
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn environment_carries_formula_flags_and_quoted_kegs() {
         DEPENDENCY_FILES,
         &tmp.path().join("dependencies with spaces"),
     );
-    check_dependencies(&deps).unwrap();
+    REVIEWED.check_dependencies(&deps).unwrap();
 
     let env: HashMap<_, _> = build_environment(Path::new("/opt/homebrew"), &deps, true)
         .unwrap()
@@ -141,8 +141,8 @@ fn environment_carries_formula_flags_and_quoted_kegs() {
     assert!(!newer.contains_key("bash_cv_func_strchrnul_works"));
 
     fs::remove_file(Path::new(&deps["gettext"].cellar_path).join("include/libintl.h")).unwrap();
-    assert!(check_dependencies(&deps).is_err());
-    assert!(check_dependencies(&HashMap::new()).is_err());
+    assert!(REVIEWED.check_dependencies(&deps).is_err());
+    assert!(REVIEWED.check_dependencies(&HashMap::new()).is_err());
 }
 
 #[tokio::test]

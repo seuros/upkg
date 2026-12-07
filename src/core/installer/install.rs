@@ -32,7 +32,7 @@ use crate::core::network::download::{DownloadRequest, ParallelDownloader};
 use crate::core::progress::InstallProgress;
 #[cfg(test)]
 use crate::core::storage::blob::BlobCache;
-use crate::core::storage::fs_util::{StoreContext, dir_paths, file_name_str};
+use crate::core::storage::fs_util::{ErrorContext, dir_paths, file_name_str};
 use crate::core::storage::receipt::{
     InstallReceipt, InstalledKeg, find_installed, read_receipt, scan_installed, write_receipt,
 };

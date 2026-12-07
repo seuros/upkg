@@ -65,6 +65,12 @@ fn store_err(e: io::Error) -> Error {
     }
 }
 
+fn link_conflict(path: PathBuf, owned_by: Option<String>) -> Error {
+    Error::LinkConflict {
+        conflicts: vec![ConflictedLink { path, owned_by }],
+    }
+}
+
 fn keg_name_from_symlink(dst: &Path) -> Option<String> {
     let resolved = read_link_resolved(dst).ok()?;
     let canonical = fs::canonicalize(&resolved).ok()?;
@@ -262,28 +268,14 @@ impl Linker {
                         // surfaces when the symlink creation below fails.
                         let _ = fs::remove_file(&dst_path);
                     } else {
-                        return Err(Error::LinkConflict {
-                            conflicts: vec![ConflictedLink {
-                                path: dst_path.clone(),
-                                owned_by: keg_name_from_symlink(&dst_path),
-                            }],
-                        });
+                        let owned_by = keg_name_from_symlink(&dst_path);
+                        return Err(link_conflict(dst_path, owned_by));
                     }
                 } else {
-                    return Err(Error::LinkConflict {
-                        conflicts: vec![ConflictedLink {
-                            path: dst_path,
-                            owned_by: None,
-                        }],
-                    });
+                    return Err(link_conflict(dst_path, None));
                 }
             } else if dst_path.exists() {
-                return Err(Error::LinkConflict {
-                    conflicts: vec![ConflictedLink {
-                        path: dst_path,
-                        owned_by: None,
-                    }],
-                });
+                return Err(link_conflict(dst_path, None));
             }
 
             #[cfg(unix)]

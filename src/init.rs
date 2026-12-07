@@ -3,6 +3,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::core::storage::fs_util::{self, ErrorContext};
+
 #[derive(Debug)]
 pub enum InitError {
     Message(String),
@@ -168,16 +170,11 @@ pub fn run_init(root: &Path, prefix: &Path, no_modify_path: bool) -> Result<(), 
 }
 
 fn shell_quote_path(path: &Path) -> Result<String, InitError> {
-    let value = path.to_str().ok_or_else(|| {
-        InitError::Message(format!("Path is not valid UTF-8: {}", path.display()))
-    })?;
-    shell_quote(value)
+    fs_util::shell_quote_path(path).map_err(InitError::Message)
 }
 
 fn shell_quote(value: &str) -> Result<String, InitError> {
-    shlex::try_quote(value)
-        .map(|quoted| quoted.into_owned())
-        .map_err(|e| InitError::Message(format!("Value cannot be shell quoted: {e}")))
+    fs_util::shell_quote(value).map_err(InitError::Message)
 }
 
 const UPKG_BLOCK_START: &str = "# >>> upkg >>>";
@@ -400,16 +397,12 @@ pub fn ensure_init(root: &Path, prefix: &Path, auto_init: bool) -> Result<(), cr
         print!("Initialize now? [Y/n] ");
         std::io::stdout()
             .flush()
-            .map_err(|e| crate::types::Error::FileError {
-                message: format!("failed to flush stdout: {e}"),
-            })?;
+            .file_context(|| "failed to flush stdout")?;
 
         let mut input = String::new();
         std::io::stdin()
             .read_line(&mut input)
-            .map_err(|e| crate::types::Error::FileError {
-                message: format!("failed to read confirmation from stdin: {e}"),
-            })?;
+            .file_context(|| "failed to read confirmation from stdin")?;
         let input = input.trim();
 
         if !input.is_empty()

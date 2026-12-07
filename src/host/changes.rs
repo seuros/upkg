@@ -25,6 +25,14 @@ impl Changes {
             removed: self.removed + other.removed,
         }
     }
+
+    const fn count(&mut self, direction: Direction, count: u32) {
+        match direction {
+            Direction::Upgraded => self.upgraded += count,
+            Direction::Installed => self.installed += count,
+            Direction::Removed => self.removed += count,
+        }
+    }
 }
 
 /// How to read a step's output for changes.
@@ -110,8 +118,12 @@ fn apt(stdout: &str) -> Option<Changes> {
     })
 }
 
+fn nothing_to_do(stdout: &str) -> bool {
+    stdout.lines().any(|line| line.trim() == "Nothing to do.")
+}
+
 fn dnf(stdout: &str) -> Option<Changes> {
-    if stdout.lines().any(|line| line.trim() == "Nothing to do.") {
+    if nothing_to_do(stdout) {
         return Some(Changes::default());
     }
     let mut changes = None::<Changes>;
@@ -128,12 +140,13 @@ fn dnf(stdout: &str) -> Option<Changes> {
             continue;
         }
         let total = changes.get_or_insert_default();
-        match verb.trim_end_matches(':') {
-            "Upgrade" | "Upgrading" => total.upgraded += count,
-            "Install" | "Installing" => total.installed += count,
-            "Remove" | "Removing" => total.removed += count,
-            _ => {}
-        }
+        let direction = match verb.trim_end_matches(':') {
+            "Upgrade" | "Upgrading" => Direction::Upgraded,
+            "Install" | "Installing" => Direction::Installed,
+            "Remove" | "Removing" => Direction::Removed,
+            _ => continue,
+        };
+        total.count(direction, count);
     }
     changes
 }
@@ -148,24 +161,13 @@ fn pacman(stdout: &str, direction: Direction) -> Option<Changes> {
             .then(|| number(words.next()))
             .flatten()
     })?;
-    Some(match direction {
-        Direction::Upgraded => Changes {
-            upgraded: count,
-            ..Changes::default()
-        },
-        Direction::Installed => Changes {
-            installed: count,
-            ..Changes::default()
-        },
-        Direction::Removed => Changes {
-            removed: count,
-            ..Changes::default()
-        },
-    })
+    let mut changes = Changes::default();
+    changes.count(direction, count);
+    Some(changes)
 }
 
 fn zypper(stdout: &str) -> Option<Changes> {
-    if stdout.lines().any(|line| line.trim() == "Nothing to do.") {
+    if nothing_to_do(stdout) {
         return Some(Changes::default());
     }
     let mut changes = None::<Changes>;
@@ -179,16 +181,16 @@ fn zypper(stdout: &str) -> Option<Changes> {
             .next()
             .and_then(|word| word.parse::<u32>().ok())
             .unwrap_or(1);
-        let total = if rest.ends_with("going to be upgraded:") {
-            &mut changes.get_or_insert_default().upgraded
+        let direction = if rest.ends_with("going to be upgraded:") {
+            Direction::Upgraded
         } else if rest.ends_with("going to be installed:") {
-            &mut changes.get_or_insert_default().installed
+            Direction::Installed
         } else if rest.ends_with("going to be REMOVED:") {
-            &mut changes.get_or_insert_default().removed
+            Direction::Removed
         } else {
             continue;
         };
-        *total += count;
+        changes.get_or_insert_default().count(direction, count);
     }
     changes
 }
@@ -202,12 +204,13 @@ fn apk(stdout: &str) -> Changes {
         if !progress.starts_with('(') {
             continue;
         }
-        match rest.split_whitespace().next() {
-            Some("Upgrading" | "Replacing") => changes.upgraded += 1,
-            Some("Installing") => changes.installed += 1,
-            Some("Purging" | "Deleting") => changes.removed += 1,
-            _ => {}
-        }
+        let direction = match rest.split_whitespace().next() {
+            Some("Upgrading" | "Replacing") => Direction::Upgraded,
+            Some("Installing") => Direction::Installed,
+            Some("Purging" | "Deleting") => Direction::Removed,
+            _ => continue,
+        };
+        changes.count(direction, 1);
     }
     changes
 }
@@ -230,12 +233,13 @@ fn pkg(stdout: &str) -> Option<Changes> {
             continue;
         };
         let total = changes.get_or_insert_default();
-        match verb {
-            "upgraded" => total.upgraded += count,
-            "installed" => total.installed += count,
-            "removed" => total.removed += count,
-            _ => {}
-        }
+        let direction = match verb {
+            "upgraded" => Direction::Upgraded,
+            "installed" => Direction::Installed,
+            "removed" => Direction::Removed,
+            _ => continue,
+        };
+        total.count(direction, count);
     }
     changes
 }

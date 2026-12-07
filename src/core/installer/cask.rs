@@ -489,17 +489,9 @@ fn normalize_prefix_target(target: &str, artifact_kind: &str) -> Result<String, 
         .unwrap_or(target);
     let target_path = std::path::Path::new(target);
     if target.is_empty()
-        || target_path.is_absolute()
         || target.contains('$')
         || target.contains('~')
-        || target_path.components().any(|component| {
-            matches!(
-                component,
-                std::path::Component::ParentDir
-                    | std::path::Component::RootDir
-                    | std::path::Component::Prefix(_)
-            )
-        })
+        || crate::core::storage::fs_util::escapes_root(target_path)
     {
         return Err(Error::InvalidArgument {
             message: format!("unsupported cask {artifact_kind} target path '{target}'"),

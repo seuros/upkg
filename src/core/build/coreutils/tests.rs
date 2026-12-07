@@ -2,6 +2,7 @@ use super::*;
 use crate::types::BuildSystem;
 use std::assert_matches;
 use std::fs;
+use std::path::PathBuf;
 use tokio::process::Command;
 
 fn plan(keg: &Path) -> BuildPlan {
@@ -25,13 +26,15 @@ fn accepts_reviewed_formula_and_bottle_rebuilds() {
         assert!(FORMULA.contains(checksum_or_url));
     }
     let plan = plan(Path::new("/tmp/coreutils"));
-    validate(&plan, FORMULA).unwrap();
+    REVIEWED.validate(&plan, FORMULA).unwrap();
     let rebuilt = FORMULA.replace(
         "class Coreutils < Formula",
         "class Coreutils < Formula\n  bottle do\n    sha256 arm64_sonoma: \"new-bottle\"\n  end",
     );
-    validate(&plan, &rebuilt).unwrap();
-    validate(&plan, &FORMULA.replace("    system", "      system")).unwrap();
+    REVIEWED.validate(&plan, &rebuilt).unwrap();
+    REVIEWED
+        .validate(&plan, &FORMULA.replace("    system", "      system"))
+        .unwrap();
 }
 
 #[rstest::rstest]
@@ -51,7 +54,7 @@ fn rejects_changed_formula_logic(#[case] from: &str, #[case] to: &str) {
     let changed = FORMULA.replace(from, to);
     assert_ne!(changed, FORMULA);
     assert_matches!(
-        validate(&plan(Path::new("/tmp/coreutils")), &changed),
+        REVIEWED.validate(&plan(Path::new("/tmp/coreutils")), &changed),
         Err(Error::UnsupportedFormula { .. })
     );
 }
@@ -60,10 +63,10 @@ fn rejects_changed_formula_logic(#[case] from: &str, #[case] to: &str) {
 fn rejects_changed_source_version_and_invalid_syntax() {
     let mut plan = plan(Path::new("/tmp/coreutils"));
     plan.version = "9.13".to_string();
-    assert!(validate(&plan, FORMULA).is_err());
+    assert!(REVIEWED.validate(&plan, FORMULA).is_err());
     plan.version = "9.12_1".to_string();
     plan.source_checksum = None;
-    assert!(validate(&plan, FORMULA).is_err());
+    assert!(REVIEWED.validate(&plan, FORMULA).is_err());
     assert!(formula_tokens("class Coreutils < Formula\n def install").is_err());
 }
 
@@ -82,7 +85,7 @@ fn dependency_environment_uses_kegs_and_quotes_paths() {
         DEPENDENCY_FILES,
         &tmp.path().join("dependencies with spaces"),
     );
-    check_dependencies(&deps).unwrap();
+    REVIEWED.check_dependencies(&deps).unwrap();
     let env: HashMap<_, _> = build_environment(&deps).unwrap().into_iter().collect();
     let paths: Vec<_> = std::env::split_paths(&env["PATH"]).collect();
     assert_eq!(paths[0], Path::new(&deps["gmp"].cellar_path).join("bin"));
@@ -98,8 +101,8 @@ fn dependency_environment_uses_kegs_and_quotes_paths() {
     );
     assert_eq!(env["CFLAGS"], "-O2");
     fs::remove_file(Path::new(&deps["texinfo"].cellar_path).join("bin/makeinfo")).unwrap();
-    assert!(check_dependencies(&deps).is_err());
-    assert!(check_dependencies(&HashMap::new()).is_err());
+    assert!(REVIEWED.check_dependencies(&deps).is_err());
+    assert!(REVIEWED.check_dependencies(&HashMap::new()).is_err());
 }
 
 #[test]
@@ -239,11 +242,11 @@ async fn builds_real_coreutils() {
     })
     .into_iter()
     .collect();
-    check_dependencies(&deps).unwrap();
+    REVIEWED.check_dependencies(&deps).unwrap();
     let formula = fs::read_to_string(input("UPKG_COREUTILS_TEST_FORMULA")).unwrap();
     let tmp = tempfile::tempdir().unwrap();
     let plan = plan(&tmp.path().join("Cellar/coreutils/9.12_1"));
-    validate(&plan, &formula).unwrap();
+    REVIEWED.validate(&plan, &formula).unwrap();
     extract_tarball(&archive, tmp.path()).unwrap();
     build(&plan, &tmp.path().join("coreutils-9.12"), &patch, &deps)
         .await

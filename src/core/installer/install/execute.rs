@@ -4,7 +4,7 @@ use crate::core::network::download::{DownloadProgressCallback, DownloadRequest, 
 use crate::core::progress::{InstallProgress, ProgressCallback};
 use crate::types::{Error, Formula, InstallMethod, SelectedBottle};
 
-use super::{ExecuteResult, InstallPlan, Installer, MAX_CORRUPTION_RETRIES};
+use super::{ExecuteResult, InstallPlan, Installer, MAX_CORRUPTION_RETRIES, PlannedInstall};
 
 impl Installer {
     async fn extract_with_retry(
@@ -70,6 +70,42 @@ impl Installer {
         }))
     }
 
+    async fn install_bottle(
+        &self,
+        item: &PlannedInstall,
+        download: &DownloadResult,
+        progress: Option<DownloadProgressCallback>,
+        report: &impl Fn(InstallProgress),
+    ) -> Result<std::path::PathBuf, Error> {
+        let InstallMethod::Bottle(ref bottle) = item.method else {
+            unreachable!()
+        };
+        let name = &item.formula.name;
+        let version = item.formula.effective_version();
+
+        report(InstallProgress::UnpackStarted { name: name.clone() });
+
+        let store_entry = self
+            .extract_with_retry(download, &item.formula, bottle, progress)
+            .await?;
+        let keg_path = self.cellar.materialize(name, &version, &store_entry)?;
+
+        report(InstallProgress::UnpackCompleted { name: name.clone() });
+
+        if let Err(e) = self.finalize_keg(
+            &keg_path,
+            &item.install_name,
+            name,
+            &version,
+            &bottle.sha256,
+            &item.formula.post_install_steps,
+        ) {
+            Self::cleanup_materialized(&self.cellar, name, &version);
+            return Err(e);
+        }
+        Ok(keg_path)
+    }
+
     #[cfg(test)]
     pub async fn execute(&mut self, plan: InstallPlan, link: bool) -> Result<ExecuteResult, Error> {
         self.execute_with_progress(plan, link, None).await
@@ -132,74 +168,22 @@ impl Installer {
             while let Some(result) = rx.recv().await {
                 match result {
                     Ok(download) => {
-                        let idx = download.index;
-                        let item = &bottle_items[idx];
-                        let InstallMethod::Bottle(ref bottle) = item.method else {
-                            unreachable!()
-                        };
-                        let processed_name = item.install_name.clone();
-                        let materialized_name = item.formula.name.clone();
-                        let processed_version = item.formula.effective_version();
-                        let processed_store_key = bottle.sha256.clone();
-
-                        report(InstallProgress::UnpackStarted {
-                            name: materialized_name.clone(),
-                        });
-
-                        let store_entry = match self
-                            .extract_with_retry(
-                                &download,
-                                &item.formula,
-                                bottle,
-                                download_progress.clone(),
-                            )
+                        let item = &bottle_items[download.index];
+                        match self
+                            .install_bottle(item, &download, download_progress.clone(), &report)
                             .await
                         {
-                            Ok(entry) => entry,
-                            Err(e) => {
-                                error = Some(e);
-                                continue;
+                            Ok(keg_path) => {
+                                // A failed global link still leaves the keg installed.
+                                if let Err(e) =
+                                    self.link_installed_keg(item, &keg_path, link, &report)
+                                {
+                                    error = Some(e);
+                                }
+                                installed += 1;
                             }
-                        };
-
-                        let keg_path = match self.cellar.materialize(
-                            &materialized_name,
-                            &processed_version,
-                            &store_entry,
-                        ) {
-                            Ok(path) => path,
-                            Err(e) => {
-                                error = Some(e);
-                                continue;
-                            }
-                        };
-
-                        report(InstallProgress::UnpackCompleted {
-                            name: materialized_name.clone(),
-                        });
-
-                        if let Err(e) = self.finalize_keg(
-                            &keg_path,
-                            &processed_name,
-                            &materialized_name,
-                            &processed_version,
-                            &processed_store_key,
-                            &item.formula.post_install_steps,
-                        ) {
-                            Self::cleanup_materialized(
-                                &self.cellar,
-                                &materialized_name,
-                                &processed_version,
-                            );
-                            error = Some(e);
-                            continue;
+                            Err(e) => error = Some(e),
                         }
-
-                        // A failed global link still leaves the keg installed.
-                        if let Err(e) = self.link_installed_keg(item, &keg_path, link, &report) {
-                            error = Some(e);
-                        }
-                        installed += 1;
                     }
                     Err(e) => {
                         error = Some(e);

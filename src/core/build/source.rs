@@ -3,8 +3,9 @@ use std::path::{Path, PathBuf};
 use crate::types::Error;
 use tokio::fs;
 
-use crate::checksum::verify_sha256_bytes;
+use crate::checksum::verify_sha256_of;
 use crate::core::extraction::extract::extract_tarball;
+use crate::core::storage::fs_util::ErrorContext;
 use crate::http_client::{self, RamaClient, RedirectHeaders};
 use rama::http::{Response, body::util::BodyExt};
 
@@ -19,17 +20,13 @@ pub async fn download_and_extract_source(
     let src_dir = work_dir.join("src");
     fs::create_dir_all(&src_dir)
         .await
-        .map_err(|e| Error::FileError {
-            message: format!("failed to create source directory: {e}"),
-        })?;
+        .file_context(|| "failed to create source directory")?;
 
     if !looks_like_archive(url) {
         let filename = source_filename(url)?;
         fs::copy(&tarball_path, src_dir.join(filename))
             .await
-            .map_err(|e| Error::FileError {
-                message: format!("failed to stage source file: {e}"),
-            })?;
+            .file_context(|| "failed to stage source file")?;
         return Ok(src_dir);
     }
 
@@ -94,9 +91,9 @@ async fn download_source(url: &str, dest: &Path) -> Result<(), Error> {
         })?
         .to_bytes();
 
-    fs::write(dest, &body).await.map_err(|e| Error::FileError {
-        message: format!("failed to write source tarball: {e}"),
-    })
+    fs::write(dest, &body)
+        .await
+        .file_context(|| "failed to write source tarball")
 }
 
 async fn send_get_with_redirects(client: &RamaClient, url: &str) -> Result<Response, Error> {
@@ -115,33 +112,32 @@ fn map_redirect_error(error: http_client::RedirectError) -> Error {
 }
 
 async fn verify_checksum(path: &Path, expected: Option<&str>, url: &str) -> Result<(), Error> {
-    let bytes = fs::read(path).await.map_err(|e| Error::FileError {
-        message: format!("failed to read tarball for checksum: {e}"),
-    })?;
+    let bytes = fs::read(path)
+        .await
+        .file_context(|| "failed to read tarball for checksum")?;
 
-    verify_sha256_bytes(&bytes, expected).map_err(|e| match e {
-        Error::ChecksumMismatch { .. } => e,
-        Error::InvalidArgument { message } => Error::InvalidArgument {
-            message: format!("invalid source checksum for '{url}': {message}"),
-        },
-        other => other,
+    verify_sha256_of(&bytes, expected, || {
+        format!("invalid source checksum for '{url}'")
     })
 }
 
 async fn find_source_root(src_dir: &Path) -> Result<PathBuf, Error> {
-    let mut entries = fs::read_dir(src_dir).await.map_err(|e| Error::FileError {
-        message: format!("failed to read source directory: {e}"),
-    })?;
+    let mut entries = fs::read_dir(src_dir)
+        .await
+        .file_context(|| "failed to read source directory")?;
 
     let mut subdirs = Vec::new();
     let mut has_files = false;
 
-    while let Some(entry) = entries.next_entry().await.map_err(|e| Error::FileError {
-        message: format!("failed to read directory entry: {e}"),
-    })? {
-        let ft = entry.file_type().await.map_err(|e| Error::FileError {
-            message: format!("failed to get file type: {e}"),
-        })?;
+    while let Some(entry) = entries
+        .next_entry()
+        .await
+        .file_context(|| "failed to read directory entry")?
+    {
+        let ft = entry
+            .file_type()
+            .await
+            .file_context(|| "failed to get file type")?;
         if ft.is_dir() {
             subdirs.push(entry.path());
         } else {

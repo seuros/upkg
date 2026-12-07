@@ -20,6 +20,20 @@ pub fn verify_sha256_bytes(bytes: &[u8], expected_sha256: Option<&str>) -> Resul
 }
 
 #[cfg(target_os = "macos")]
+pub fn verify_sha256_of(
+    bytes: &[u8],
+    expected_sha256: Option<&str>,
+    subject: impl FnOnce() -> String,
+) -> Result<(), Error> {
+    verify_sha256_bytes(bytes, expected_sha256).map_err(|e| match e {
+        Error::InvalidArgument { message } => Error::InvalidArgument {
+            message: format!("{}: {message}", subject()),
+        },
+        other => other,
+    })
+}
+
+#[cfg(target_os = "macos")]
 pub fn sha256_hex_bytes(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);

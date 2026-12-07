@@ -3,7 +3,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use crate::core::storage::fs_util::StoreContext;
+use crate::core::storage::fs_util::{self, ErrorContext, escapes_root};
 use crate::types::Error;
 
 #[path = "cask_ops/metadata.rs"]
@@ -27,15 +27,12 @@ pub(super) fn stage_cask_binaries(
     fs::create_dir_all(keg_path).store_context(|| "failed to create cask keg")?;
 
     for binary in &cask.binaries {
-        let source = resolve_cask_link_source_path(source_root, prefix, cask, &binary.source)?;
-        if !source.exists() {
-            return Err(Error::InvalidArgument {
-                message: format!(
-                    "cask '{}' binary source '{}' not found in archive",
-                    cask.token, binary.source
-                ),
-            });
-        }
+        let source = existing_source(
+            resolve_cask_link_source_path(source_root, prefix, cask, &binary.source)?,
+            cask,
+            "binary",
+            &binary.source,
+        )?;
 
         let target = cask_prefix_target(keg_path, &binary.target)?;
         remove_path_if_exists(&target)?;
@@ -69,45 +66,17 @@ pub(super) fn stage_cask_postflight_symlinks(
     cask: &crate::core::installer::cask::ResolvedCask,
 ) -> Result<(), Error> {
     for symlink in &cask.postflight_symlinks {
-        let source = resolve_cask_link_source_path(source_root, prefix, cask, &symlink.source)?;
-        if !source.exists() {
-            return Err(Error::InvalidArgument {
-                message: format!(
-                    "cask '{}' postflight source '{}' not found",
-                    cask.token, symlink.source
-                ),
-            });
-        }
-
+        let source = existing_source(
+            resolve_cask_link_source_path(source_root, prefix, cask, &symlink.source)?,
+            cask,
+            "postflight",
+            &symlink.source,
+        )?;
         let target = cask_prefix_target(prefix, &symlink.target)?;
         if symlink.skip_if_exists && (target.exists() || target.is_symlink()) {
             continue;
         }
-        if target.exists() && !target.is_symlink() {
-            return Err(Error::InvalidArgument {
-                message: format!(
-                    "cask '{}' postflight target '{}' already exists",
-                    cask.token,
-                    target.display()
-                ),
-            });
-        }
-        if target.is_symlink() {
-            remove_path_if_exists(&target)?;
-        }
-
-        let parent = target_parent(&target)?;
-        fs::create_dir_all(parent)
-            .store_context(|| "failed to create cask postflight target directory")?;
-
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&source, &target).store_context(|| {
-            format!(
-                "failed to link cask postflight target '{}' to '{}'",
-                target.display(),
-                source.display()
-            )
-        })?;
+        link_cask_target(cask, "postflight", &source, &target)?;
     }
 
     Ok(())
@@ -473,18 +442,11 @@ fn remove_path_or_escalate(path: &Path) -> Result<(), Error> {
 }
 
 fn shell_quote_path(path: &Path) -> Result<String, Error> {
-    let value = path.to_str().ok_or_else(|| Error::InvalidArgument {
-        message: format!("path is not valid UTF-8: {}", path.display()),
-    })?;
-    shell_quote(value)
+    fs_util::shell_quote_path(path).map_err(|message| Error::InvalidArgument { message })
 }
 
 fn shell_quote(value: &str) -> Result<String, Error> {
-    shlex::try_quote(value)
-        .map(|quoted| quoted.into_owned())
-        .map_err(|e| Error::InvalidArgument {
-            message: format!("value cannot be shell quoted: {e}"),
-        })
+    fs_util::shell_quote(value).map_err(|message| Error::InvalidArgument { message })
 }
 
 fn resolve_cask_source_path(
@@ -558,15 +520,12 @@ pub(super) fn stage_cask_apps(
         .store_context(|| format!("failed to create app directory '{}'", app_dir.display()))?;
 
     for app in &cask.apps {
-        let source = resolve_cask_source_path(source_root, cask, &app.source)?;
-        if !source.exists() {
-            return Err(Error::InvalidArgument {
-                message: format!(
-                    "cask '{}' app source '{}' not found",
-                    cask.token, app.source
-                ),
-            });
-        }
+        let source = existing_source(
+            resolve_cask_source_path(source_root, cask, &app.source)?,
+            cask,
+            "app",
+            &app.source,
+        )?;
 
         let staged_app = staged_path.join(&app.target);
         let target = app_dir.join(&app.target);
@@ -606,46 +565,62 @@ pub(super) fn stage_cask_linked_artifacts(
     cask: &crate::core::installer::cask::ResolvedCask,
 ) -> Result<(), Error> {
     for artifact in &cask.linked_artifacts {
-        let source = resolve_cask_link_source_path(source_root, prefix, cask, &artifact.source)?;
-        if !source.exists() {
-            return Err(Error::InvalidArgument {
-                message: format!(
-                    "cask '{}' artifact source '{}' not found",
-                    cask.token, artifact.source
-                ),
-            });
-        }
-
+        let source = existing_source(
+            resolve_cask_link_source_path(source_root, prefix, cask, &artifact.source)?,
+            cask,
+            "artifact",
+            &artifact.source,
+        )?;
         let target = cask_prefix_target(prefix, &artifact.target)?;
-        if target.exists() && !target.is_symlink() {
-            return Err(Error::InvalidArgument {
-                message: format!(
-                    "cask '{}' artifact target '{}' already exists",
-                    cask.token,
-                    target.display()
-                ),
-            });
-        }
-
-        if target.is_symlink() {
-            remove_path_if_exists(&target)?;
-        }
-
-        let parent = target_parent(&target)?;
-        fs::create_dir_all(parent)
-            .store_context(|| "failed to create cask artifact target directory")?;
-
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(&source, &target).store_context(|| {
-                format!(
-                    "failed to link cask artifact '{}' to '{}'",
-                    target.display(),
-                    source.display()
-                )
-            })?;
-        }
+        link_cask_target(cask, "artifact", &source, &target)?;
     }
+
+    Ok(())
+}
+
+fn existing_source(
+    source: PathBuf,
+    cask: &crate::core::installer::cask::ResolvedCask,
+    kind: &str,
+    declared: &str,
+) -> Result<PathBuf, Error> {
+    if source.exists() {
+        return Ok(source);
+    }
+    Err(Error::InvalidArgument {
+        message: format!("cask '{}' {kind} source '{declared}' not found", cask.token),
+    })
+}
+
+fn link_cask_target(
+    cask: &crate::core::installer::cask::ResolvedCask,
+    kind: &str,
+    source: &Path,
+    target: &Path,
+) -> Result<(), Error> {
+    if target.is_symlink() {
+        remove_path_if_exists(target)?;
+    } else if target.exists() {
+        return Err(Error::InvalidArgument {
+            message: format!(
+                "cask '{}' {kind} target '{}' already exists",
+                cask.token,
+                target.display()
+            ),
+        });
+    }
+
+    fs::create_dir_all(target_parent(target)?)
+        .store_context(|| format!("failed to create cask {kind} target directory"))?;
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(source, target).store_context(|| {
+        format!(
+            "failed to link cask {kind} '{}' to '{}'",
+            target.display(),
+            source.display()
+        )
+    })?;
 
     Ok(())
 }
@@ -666,11 +641,7 @@ pub(super) fn remove_cask_linked_artifacts(
 
 fn cask_prefix_target(prefix: &Path, target: &str) -> Result<PathBuf, Error> {
     let target_path = Path::new(target);
-    if target_path.is_absolute()
-        || target_path
-            .components()
-            .any(|component| matches!(component, std::path::Component::ParentDir))
-    {
+    if escapes_root(target_path) {
         return Err(Error::InvalidArgument {
             message: format!("unsupported cask artifact target '{target}'"),
         });

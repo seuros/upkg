@@ -2,7 +2,7 @@
 //! formula snapshots, dependency kegs, and network-sandboxed build steps.
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use tokio::process::Command;
@@ -17,29 +17,59 @@ use super::formula_parser::parse_ruby;
 /// the steps themselves never need the network.
 const NETWORK_SANDBOX: &str = "(version 1) (allow default) (deny network*)";
 
-/// Refuse anything but the reviewed formula: same name, version, source
-/// checksum, and syntax tree (bottle rebuilds aside).
-pub(super) fn validate_reviewed(
-    plan: &BuildPlan,
-    recipe: &str,
-    version: &str,
-    source_sha256: &str,
-    reviewed: &str,
-    source: &str,
-) -> Result<(), Error> {
-    if plan.formula_name != recipe
-        || plan.version != version
-        || plan.source_checksum.as_deref() != Some(source_sha256)
-        || formula_tokens(recipe, source)? != formula_tokens(recipe, reviewed)?
-    {
-        return Err(Error::UnsupportedFormula {
-            name: plan.formula_name.clone(),
-            reason: format!(
-                "native {recipe} recipe supports the reviewed Homebrew {version} formula only; source, patches, or formula logic have changed"
-            ),
-        });
+pub(super) struct Reviewed {
+    pub(super) name: &'static str,
+    pub(super) version: &'static str,
+    pub(super) source_sha256: &'static str,
+    pub(super) formula: &'static str,
+    pub(super) dependency_files: &'static [(&'static str, &'static str)],
+    pub(super) linked_libraries: &'static [(&'static str, &'static str)],
+}
+
+impl Reviewed {
+    /// Refuse anything but the reviewed formula: same name, version, source
+    /// checksum, and syntax tree (bottle rebuilds aside).
+    pub(super) fn validate(&self, plan: &BuildPlan, source: &str) -> Result<(), Error> {
+        let Self { name, version, .. } = self;
+        if plan.formula_name != *name
+            || plan.version != *version
+            || plan.source_checksum.as_deref() != Some(self.source_sha256)
+            || formula_tokens(name, source)? != formula_tokens(name, self.formula)?
+        {
+            return Err(Error::UnsupportedFormula {
+                name: plan.formula_name.clone(),
+                reason: format!(
+                    "native {name} recipe supports the reviewed Homebrew {version} formula only; source, patches, or formula logic have changed"
+                ),
+            });
+        }
+        Ok(())
     }
-    Ok(())
+
+    /// Each `(dependency, relative path)` must exist in the dependency's keg.
+    pub(super) fn check_dependencies(&self, deps: &HashMap<String, DepInfo>) -> Result<(), Error> {
+        let recipe = self.name;
+        for (name, file) in self.dependency_files {
+            let path = dependency_path(recipe, deps, name)?;
+            if !path.join(file).is_file() {
+                return Err(Error::ExecutionError {
+                    message: format!(
+                        "{recipe} build dependency '{name}' is missing '{file}' in '{}'",
+                        path.display()
+                    ),
+                });
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn check_installed(
+        &self,
+        deps: &HashMap<String, DepInfo>,
+    ) -> Result<(), Error> {
+        self.check_dependencies(deps)?;
+        check_linkage(self.name, deps, self.linked_libraries).await
+    }
 }
 
 pub(super) fn formula_tokens(recipe: &str, source: &str) -> Result<Vec<(String, String)>, Error> {
@@ -98,26 +128,6 @@ pub(super) fn dependency_path<'a>(
         })
 }
 
-/// Each `(dependency, relative path)` must exist in the dependency's keg.
-pub(super) fn check_dependency_files(
-    recipe: &str,
-    deps: &HashMap<String, DepInfo>,
-    required: &[(&str, &str)],
-) -> Result<(), Error> {
-    for (name, file) in required {
-        let path = dependency_path(recipe, deps, name)?;
-        if !path.join(file).is_file() {
-            return Err(Error::ExecutionError {
-                message: format!(
-                    "{recipe} build dependency '{name}' is missing '{file}' in '{}'",
-                    path.display()
-                ),
-            });
-        }
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 pub(super) fn fake_dependencies(
     required: &[(&str, &str)],
@@ -142,7 +152,7 @@ pub(super) fn fake_dependencies(
 
 /// Each `(dependency, dylib)` must carry an absolute install name that exists,
 /// or the built binary would fail to load it.
-pub(super) async fn check_linkage(
+async fn check_linkage(
     recipe: &str,
     deps: &HashMap<String, DepInfo>,
     libraries: &[(&str, &str)],
@@ -196,6 +206,39 @@ pub(super) fn include_and_lib_flags(keg: &Path) -> Result<(String, String), Erro
             })
     };
     Ok((flag("-I", "include")?, flag("-L", "lib")?))
+}
+
+pub(super) fn clang_environment(
+    recipe: &str,
+    deps: &HashMap<String, DepInfo>,
+    dependencies: &[&str],
+    tools_only: &[&str],
+) -> Result<Vec<(&'static str, OsString)>, Error> {
+    let mut paths = Vec::new();
+    let mut cppflags = Vec::new();
+    let mut ldflags = Vec::new();
+    for name in dependencies {
+        let dep = dependency_path(recipe, deps, name)?;
+        paths.push(dep.join("bin"));
+        if tools_only.contains(name) {
+            continue;
+        }
+        let (include, lib) = include_and_lib_flags(dep)?;
+        cppflags.push(include);
+        ldflags.push(lib);
+    }
+    paths.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
+    let path = std::env::join_paths(paths).map_err(|e| Error::ExecutionError {
+        message: format!("invalid {recipe} build PATH: {e}"),
+    })?;
+    Ok(vec![
+        ("PATH", path),
+        ("CC", "/usr/bin/clang".into()),
+        ("CPPFLAGS", cppflags.join(" ").into()),
+        ("LDFLAGS", ldflags.join(" ").into()),
+        ("LC_ALL", "C".into()),
+        ("CONFIG_SITE", "/dev/null".into()),
+    ])
 }
 
 /// Run one build step with only `env`, no stdin, and no network.

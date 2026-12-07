@@ -1,8 +1,9 @@
-use crate::checksum::verify_sha256_bytes;
+use crate::checksum::verify_sha256_of;
 use crate::core::network::cache::{ApiCache, CacheEntry};
 use crate::core::network::tap_formula::{
     TapFormulaRef, parse_tap_formula_ref, parse_tap_formula_ruby,
 };
+use crate::core::storage::fs_util::ErrorContext;
 use crate::http_client::{self, RamaClient};
 use crate::package_ref::cask_name;
 use crate::types::{Error, Formula};
@@ -146,8 +147,9 @@ impl ApiClient {
     ) -> Result<std::path::PathBuf, Error> {
         let cache_key = format!("rb:{url}");
         if let Some(entry) = self.cache.as_ref().and_then(|c| c.get(&cache_key)) {
-            verify_sha256_bytes(entry.body.as_bytes(), expected_sha256)
-                .map_err(|e| Self::map_formula_rb_checksum_error(e, ruby_source_path, "cache"))?;
+            verify_sha256_of(entry.body.as_bytes(), expected_sha256, || {
+                rb_checksum_subject(ruby_source_path, "cache")
+            })?;
 
             return write_rb_file(cache_dir, ruby_source_path, &entry.body);
         }
@@ -163,15 +165,11 @@ impl ApiClient {
 
         let response = super::ensure_success(response, "formula rb fetch")?;
 
-        let body = response
-            .try_into_string()
-            .await
-            .map_err(|e| Error::NetworkFailure {
-                message: format!("failed to read formula rb response: {e}"),
-            })?;
+        let body = super::read_body(response, "formula rb response").await?;
 
-        verify_sha256_bytes(body.as_bytes(), expected_sha256)
-            .map_err(|e| Self::map_formula_rb_checksum_error(e, ruby_source_path, "network"))?;
+        verify_sha256_of(body.as_bytes(), expected_sha256, || {
+            rb_checksum_subject(ruby_source_path, "network")
+        })?;
 
         if let Some(ref cache) = self.cache {
             let entry = CacheEntry {
@@ -189,18 +187,6 @@ impl ApiClient {
         write_rb_file(cache_dir, ruby_source_path, &body)
     }
 
-    fn map_formula_rb_checksum_error(err: Error, ruby_source_path: &str, source: &str) -> Error {
-        match err {
-            Error::ChecksumMismatch { .. } => err,
-            Error::InvalidArgument { message } => Error::InvalidArgument {
-                message: format!(
-                    "invalid ruby_source_checksum for '{ruby_source_path}' (source: {source}): {message}"
-                ),
-            },
-            other => other,
-        }
-    }
-
     pub async fn get_formula(&self, name: &str) -> Result<Formula, Error> {
         if let Some(spec) = parse_tap_formula_ref(name) {
             return self.get_tap_formula(&spec).await;
@@ -212,12 +198,11 @@ impl ApiClient {
 
         let mut request = self.client.get(&url);
 
-        if let Some(ref entry) = cached_entry {
-            if let Some(ref etag) = entry.etag {
-                request = request.header("If-None-Match", etag.as_str());
-            }
-            if let Some(ref last_modified) = entry.last_modified {
-                request = request.header("If-Modified-Since", last_modified.as_str());
+        if let Some(entry) = cached_entry.as_ref() {
+            for (name, value) in
+                revalidation_headers(entry.etag.as_deref(), entry.last_modified.as_deref())
+            {
+                request = request.header(name, value);
             }
         }
 
@@ -258,12 +243,7 @@ impl ApiClient {
 
         let last_modified = header_string(&response, "last-modified");
 
-        let body = response
-            .try_into_string()
-            .await
-            .map_err(|e| Error::NetworkFailure {
-                message: format!("failed to read response body: {e}"),
-            })?;
+        let body = super::read_body(response, "response body").await?;
 
         if let Some(ref cache) = self.cache {
             let entry = CacheEntry {
@@ -290,7 +270,7 @@ impl ApiClient {
         cache_dir: &std::path::Path,
         refresh: bool,
     ) -> Result<String, Error> {
-        let url = format!("{}.json", self.base_url.trim_end_matches('/'));
+        let url = index_url(&self.base_url);
         self.fetch_index(&url, cache_dir, "formula", refresh).await
     }
 
@@ -299,7 +279,7 @@ impl ApiClient {
         cache_dir: &std::path::Path,
         refresh: bool,
     ) -> Result<String, Error> {
-        let url = format!("{}.json", self.cask_base_url.trim_end_matches('/'));
+        let url = index_url(&self.cask_base_url);
         self.fetch_index(&url, cache_dir, "cask", refresh).await
     }
 
@@ -310,9 +290,7 @@ impl ApiClient {
         slug: &str,
         refresh: bool,
     ) -> Result<String, Error> {
-        std::fs::create_dir_all(cache_dir).map_err(|e| Error::FileError {
-            message: format!("failed to create search cache dir: {e}"),
-        })?;
+        std::fs::create_dir_all(cache_dir).file_context(|| "failed to create search cache dir")?;
 
         let body_path = cache_dir.join(format!("{slug}.json"));
         let meta_path = cache_dir.join(format!("{slug}.meta.json"));
@@ -333,11 +311,10 @@ impl ApiClient {
 
         let mut request = self.client.get(url);
         if let Some(meta) = meta.as_ref() {
-            if let Some(etag) = meta.etag.as_deref() {
-                request = request.header("If-None-Match", etag);
-            }
-            if let Some(last_modified) = meta.last_modified.as_deref() {
-                request = request.header("If-Modified-Since", last_modified);
+            for (name, value) in
+                revalidation_headers(meta.etag.as_deref(), meta.last_modified.as_deref())
+            {
+                request = request.header(name, value);
             }
         }
 
@@ -382,27 +359,19 @@ impl ApiClient {
         let etag = header_string(&response, "etag");
         let last_modified = header_string(&response, "last-modified");
 
-        let body = response
-            .try_into_string()
-            .await
-            .map_err(|e| Error::NetworkFailure {
-                message: format!("failed to read {slug} index body: {e}"),
-            })?;
+        let body = super::read_body(response, &format!("{slug} index body")).await?;
 
         let pid = std::process::id();
         let tid = std::thread::current().id();
         let tmp_path = cache_dir.join(format!("{slug}.json.{pid}.{tid:?}.part"));
-        std::fs::write(&tmp_path, &body).map_err(|e| Error::FileError {
-            message: format!("failed to write {slug} index part: {e}"),
-        })?;
+        std::fs::write(&tmp_path, &body)
+            .file_context(|| format!("failed to write {slug} index part"))?;
         if let Err(e) = std::fs::rename(&tmp_path, &body_path) {
             // Best-effort cleanup: we're already returning the rename error
             // below; a leftover `.part` file is harmless and will be
             // overwritten (different pid/tid) or ignored on the next fetch.
             let _ = std::fs::remove_file(&tmp_path);
-            return Err(Error::FileError {
-                message: format!("failed to commit {slug} index: {e}"),
-            });
+            return Err(e).file_context(|| format!("failed to commit {slug} index"));
         }
 
         save_index_meta(
@@ -463,8 +432,7 @@ impl ApiClient {
     }
 
     async fn resolve_cask_old_token(&self, token: &str) -> Result<Option<String>, Error> {
-        let url = format!("{}.json", self.cask_base_url.trim_end_matches('/'));
-        let response = self.get(&url).await?;
+        let response = self.get(&index_url(&self.cask_base_url)).await?;
 
         if response.status() == StatusCode::NOT_FOUND {
             return Ok(None);
@@ -524,11 +492,7 @@ impl ApiClient {
                         Ok(response) => {
                             let status = response.status();
                             if status.is_success() {
-                                let body = response.try_into_string().await.map_err(|e| {
-                                    Error::NetworkFailure {
-                                        message: format!("failed to read tap formula body: {e}"),
-                                    }
-                                })?;
+                                let body = super::read_body(response, "tap formula body").await?;
                                 let mut formula = parse_tap_formula_ruby(spec, &body)?;
                                 formula.ruby_source_path =
                                     Some(RubySourceLocator::encode_tap_url(&url));
@@ -611,13 +575,11 @@ impl ApiClient {
                             continue;
                         }
 
-                        let source = std::fs::read_to_string(&formula_path).map_err(|e| {
-                            Error::FileError {
-                                message: format!(
-                                    "failed to read local tap formula '{}': {e}",
-                                    formula_path.display()
-                                ),
-                            }
+                        let source = std::fs::read_to_string(&formula_path).file_context(|| {
+                            format!(
+                                "failed to read local tap formula '{}'",
+                                formula_path.display()
+                            )
                         })?;
                         let spec = TapFormulaRef {
                             owner: owner.clone(),
@@ -642,12 +604,28 @@ pub(crate) fn cask_has_old_token(cask: &serde_json::Value, token: &str) -> bool 
         .is_some_and(|tokens| tokens.iter().any(|old| old.as_str() == Some(token)))
 }
 
+fn index_url(base_url: &str) -> String {
+    format!("{}.json", base_url.trim_end_matches('/'))
+}
+
+fn revalidation_headers<'a>(
+    etag: Option<&'a str>,
+    last_modified: Option<&'a str>,
+) -> impl Iterator<Item = (&'static str, &'a str)> {
+    [
+        ("If-None-Match", etag),
+        ("If-Modified-Since", last_modified),
+    ]
+    .into_iter()
+    .filter_map(|(name, value)| Some((name, value?)))
+}
+
+fn rb_checksum_subject(ruby_source_path: &str, source: &str) -> String {
+    format!("invalid ruby_source_checksum for '{ruby_source_path}' (source: {source})")
+}
+
 fn header_string(response: &Response, name: &str) -> Option<String> {
-    response
-        .headers()
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(ToString::to_string)
+    http_client::header(response, name).map(ToString::to_string)
 }
 
 fn write_rb_file(
@@ -656,12 +634,8 @@ fn write_rb_file(
     body: &str,
 ) -> Result<std::path::PathBuf, Error> {
     let dest = cache_dir.join(ruby_source_path.replace('/', "_"));
-    std::fs::create_dir_all(cache_dir).map_err(|e| Error::FileError {
-        message: format!("failed to create rb cache dir: {e}"),
-    })?;
-    std::fs::write(&dest, body.as_bytes()).map_err(|e| Error::FileError {
-        message: format!("failed to write rb file: {e}"),
-    })?;
+    std::fs::create_dir_all(cache_dir).file_context(|| "failed to create rb cache dir")?;
+    std::fs::write(&dest, body.as_bytes()).file_context(|| "failed to write rb file")?;
     Ok(dest)
 }
 
@@ -701,12 +675,10 @@ fn tap_formula_candidate_paths(formula: &str) -> Vec<String> {
 
 fn sorted_dirs(path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, Error> {
     let mut dirs = Vec::new();
-    for entry in std::fs::read_dir(path).map_err(|e| Error::FileError {
-        message: format!("failed to read tap directory '{}': {e}", path.display()),
-    })? {
-        let entry = entry.map_err(|e| Error::FileError {
-            message: format!("failed to read tap directory entry: {e}"),
-        })?;
+    for entry in std::fs::read_dir(path)
+        .file_context(|| format!("failed to read tap directory '{}'", path.display()))?
+    {
+        let entry = entry.file_context(|| "failed to read tap directory entry")?;
         let path = entry.path();
         if path.is_dir() {
             dirs.push(path);

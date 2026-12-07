@@ -16,9 +16,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, Notify, RwLock, Semaphore, mpsc};
 
-use chrono_machines::{AsyncRetryable, DelayHint, ExponentialBackoff};
-
 use crate::checksum::finalize_sha256_hex;
+use crate::core::network::retry::{Hold, doubling, retrying};
 use crate::core::progress::InstallProgress;
 use crate::core::storage::blob::{BlobCache, BlobWriter};
 use crate::http_client::{self, RamaClient, RedirectHeaders};
@@ -94,11 +93,7 @@ fn bearer(token: &str) -> Result<HeaderValue, Error> {
 }
 
 fn content_length(response: &Response) -> Option<u64> {
-    response
-        .headers()
-        .get(CONTENT_LENGTH)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.parse::<u64>().ok())
+    http_client::header(response, CONTENT_LENGTH).and_then(|s| s.parse::<u64>().ok())
 }
 
 fn www_authenticate(response: &Response) -> Result<&str, Error> {
@@ -341,19 +336,19 @@ impl Downloader {
                         fetch_response_internal(client, token_cache, url, None).await
                     }
                 };
-                let response = fetch
-                    .retry_async(
-                        ExponentialBackoff::new()
-                            .base_delay_ms(400)
-                            .multiplier(2.0)
-                            .jitter_factor(0.0)
-                            .max_attempts(4),
-                    )
-                    .when(|_| !done.load(Ordering::Acquire))
-                    .call_async(|ms| tokio::time::sleep(Duration::from_millis(ms)))
-                    .await
-                    .map(|outcome| outcome.into_inner())
-                    .map_err(|err| err.into_cause().unwrap_or_else(cancelled))?;
+                let response = retrying(
+                    doubling(Duration::from_millis(400), Duration::from_secs(10), 0.0, 4),
+                    fetch,
+                    |_| {
+                        if done.load(Ordering::Acquire) {
+                            Hold::GiveUp
+                        } else {
+                            Hold::Backoff
+                        }
+                    },
+                    |_, _| {},
+                )
+                .await?;
 
                 let _permit = tokio::select! {
                     permit = body_download_gate.acquire_owned() => permit.map_err(|_| Error::NetworkFailure {
@@ -572,12 +567,7 @@ struct ChunkRange {
 }
 
 fn server_supports_ranges(response: &Response) -> bool {
-    response
-        .headers()
-        .get(ACCEPT_RANGES)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v == "bytes")
-        .unwrap_or(false)
+    http_client::header(response, ACCEPT_RANGES) == Some("bytes")
 }
 
 fn calculate_chunk_ranges(file_size: u64) -> Vec<ChunkRange> {
@@ -607,31 +597,28 @@ enum ChunkError {
 async fn download_chunk(ctx: &ChunkDownloadContext, chunk: &ChunkRange) -> Result<Vec<u8>, Error> {
     let range_header = format!("bytes={}-{}", chunk.offset, chunk.offset + chunk.size - 1);
 
-    (|| try_download_chunk(ctx, chunk, &range_header))
-        .retry_async(
-            ExponentialBackoff::new()
-                .base_delay_ms(100)
-                .multiplier(2.0)
-                .jitter_factor(0.0)
-                .max_attempts(MAX_CHUNK_ATTEMPTS),
-        )
-        .when(|e| !matches!(e, ChunkError::Fatal(_)))
-        .delay_from(|e, _| match e {
-            ChunkError::TokenRefreshed => DelayHint::Ms(0),
-            _ => DelayHint::Backoff,
-        })
-        .call_async(|ms| tokio::time::sleep(Duration::from_millis(ms)))
-        .await
-        .map(|outcome| outcome.into_inner())
-        .map_err(|err| match err.into_cause() {
-            Some(ChunkError::Retry(e) | ChunkError::Fatal(e)) => e,
-            Some(ChunkError::TokenRefreshed) => Error::NetworkFailure {
-                message: "token expired, retrying with new token".to_string(),
-            },
-            None => Error::NetworkFailure {
-                message: "chunk download failed after retries".to_string(),
-            },
-        })
+    retrying(
+        doubling(
+            Duration::from_millis(100),
+            Duration::from_secs(10),
+            0.0,
+            MAX_CHUNK_ATTEMPTS,
+        ),
+        || try_download_chunk(ctx, chunk, &range_header),
+        |e| match e {
+            ChunkError::Fatal(_) => Hold::GiveUp,
+            ChunkError::TokenRefreshed => Hold::For(Duration::ZERO),
+            ChunkError::Retry(_) => Hold::Backoff,
+        },
+        |_, _| {},
+    )
+    .await
+    .map_err(|err| match err {
+        ChunkError::Retry(e) | ChunkError::Fatal(e) => e,
+        ChunkError::TokenRefreshed => Error::NetworkFailure {
+            message: "token expired, retrying with new token".to_string(),
+        },
+    })
 }
 
 async fn try_download_chunk(
@@ -667,8 +654,8 @@ async fn try_download_chunk(
         return Err(ChunkError::TokenRefreshed);
     }
 
-    if let Some(content_range) = response.headers().get(CONTENT_RANGE) {
-        let range_str = content_range.to_str().unwrap_or("");
+    if response.headers().contains_key(CONTENT_RANGE) {
+        let range_str = http_client::header(&response, CONTENT_RANGE).unwrap_or("");
         if !range_str.contains(&format!(
             "{}-{}",
             chunk.offset,
@@ -916,13 +903,7 @@ async fn validate_range_support(ctx: &ChunkedDownloadContext) -> Result<bool, Er
         return Ok(false);
     }
 
-    let content_range = response
-        .headers()
-        .get(CONTENT_RANGE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-
-    Ok(content_range.contains("0-0"))
+    Ok(http_client::header(&response, CONTENT_RANGE).is_some_and(|range| range.contains("0-0")))
 }
 
 async fn download_response_internal(

@@ -440,15 +440,12 @@ pub fn codesign_and_strip_xattrs(keg_path: &Path) -> Result<(), Error> {
     // Best-effort: `xattr` exits non-zero when the attribute isn't present
     // (the common case for a freshly extracted keg), which isn't a real
     // failure — there's nothing to strip either way.
-    let _ = Command::new("xattr")
-        .args(["-rd", "com.apple.quarantine", &keg_path.to_string_lossy()])
-        .stderr(std::process::Stdio::null())
-        .output();
-    // Best-effort, same reasoning as above.
-    let _ = Command::new("xattr")
-        .args(["-rd", "com.apple.provenance", &keg_path.to_string_lossy()])
-        .stderr(std::process::Stdio::null())
-        .output();
+    for attribute in ["com.apple.quarantine", "com.apple.provenance"] {
+        let _ = Command::new("xattr")
+            .args(["-rd", attribute, &keg_path.to_string_lossy()])
+            .stderr(std::process::Stdio::null())
+            .output();
+    }
 
     let bin_files: Vec<PathBuf> = keg_entries(keg_path)
         .filter(|e| {

@@ -4,7 +4,7 @@ use rama::{
     http::{
         HeaderValue, Request, Response, StatusCode,
         client::EasyHttpWebClient,
-        header::{AUTHORIZATION, LOCATION, USER_AGENT},
+        header::{AUTHORIZATION, AsHeaderName, LOCATION, USER_AGENT},
         service::client::HttpClientExt,
     },
     rt::Executor,
@@ -89,6 +89,10 @@ fn build_client(pooled: bool) -> RamaClient {
     } else {
         connector.without_connection_pool().build_client().boxed()
     }
+}
+
+pub fn header<K: AsHeaderName>(response: &Response, name: K) -> Option<&str> {
+    response.headers().get(name).and_then(|v| v.to_str().ok())
 }
 
 pub fn build_rama_client() -> RamaClient {

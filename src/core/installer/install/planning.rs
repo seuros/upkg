@@ -88,31 +88,17 @@ impl Installer {
                 );
                 continue;
             }
+            let source =
+                || BuildPlan::from_formula(&formula, &self.prefix).map(InstallMethod::Source);
+            let bottle = || select_bottle(&formula).ok().map(InstallMethod::Bottle);
             let method = if build_from_source {
-                match BuildPlan::from_formula(&formula, &self.prefix) {
-                    Some(plan) => InstallMethod::Source(plan),
-                    None => match select_bottle(&formula) {
-                        Ok(bottle) => InstallMethod::Bottle(bottle),
-                        Err(_) => {
-                            return Err(Error::UnsupportedBottle {
-                                name: formula.name.clone(),
-                            });
-                        }
-                    },
-                }
+                source().or_else(bottle)
             } else {
-                match select_bottle(&formula) {
-                    Ok(bottle) => InstallMethod::Bottle(bottle),
-                    Err(_) => match BuildPlan::from_formula(&formula, &self.prefix) {
-                        Some(plan) => InstallMethod::Source(plan),
-                        None => {
-                            return Err(Error::UnsupportedBottle {
-                                name: formula.name.clone(),
-                            });
-                        }
-                    },
-                }
-            };
+                bottle().or_else(source)
+            }
+            .ok_or_else(|| Error::UnsupportedBottle {
+                name: formula.name.clone(),
+            })?;
             items.push(PlannedInstall {
                 install_name,
                 formula,
@@ -163,34 +149,30 @@ impl Installer {
     }
 
     async fn fetch_formula_with_retry(&self, name: &str) -> Result<Formula, Error> {
-        use chrono_machines::{AsyncRetryable, ExponentialBackoff};
+        use crate::core::network::retry::{Hold, doubling, retrying};
+        use std::time::Duration;
 
         const MAX_ATTEMPTS: u8 = 4;
-        let backoff = ExponentialBackoff::new()
-            .base_delay_ms(200)
-            .multiplier(2.0)
-            .max_delay_ms(5_000)
-            .max_attempts(MAX_ATTEMPTS);
-
-        let label = name.to_owned();
-        (|| self.api_client.get_formula(name))
-            .retry_async(backoff)
-            .when(|e| matches!(e, Error::NetworkFailure { .. }))
-            .notify(move |ctx| {
+        retrying(
+            doubling(
+                Duration::from_millis(200),
+                Duration::from_secs(5),
+                1.0,
+                MAX_ATTEMPTS,
+            ),
+            || self.api_client.get_formula(name),
+            |e| match e {
+                Error::NetworkFailure { .. } => Hold::Backoff,
+                _ => Hold::GiveUp,
+            },
+            |delay, attempt| {
                 eprintln!(
-                    "    Network error fetching {label}, retrying in {}ms (attempt {}/{MAX_ATTEMPTS})",
-                    ctx.next_delay_ms.unwrap_or_default(),
-                    ctx.attempt,
+                    "    Network error fetching {name}, retrying in {}ms (attempt {attempt}/{MAX_ATTEMPTS})",
+                    delay.as_millis(),
                 );
-            })
-            .call_async(|ms| tokio::time::sleep(std::time::Duration::from_millis(ms)))
-            .await
-            .map(|outcome| outcome.into_inner())
-            .map_err(|err| {
-                err.into_cause().unwrap_or_else(|| Error::NetworkFailure {
-                    message: format!("failed to fetch {name} after retries"),
-                })
-            })
+            },
+        )
+        .await
     }
 
     async fn fetch_all_formulas(
@@ -228,14 +210,17 @@ impl Installer {
 
             let results = futures_util::future::join_all(futures).await;
 
+            let installed_dependency = |name: &String| {
+                !names.contains(name) && find_installed(self.cellar.root_dir(), name).is_some()
+            };
+
             for (i, result) in results.into_iter().enumerate() {
                 let formula = match result {
                     Ok(f) => f,
                     // An installed dependency still satisfies the install even
                     // when its current formula can't be read.
                     Err(e @ (Error::UnsupportedFormula { .. } | Error::MissingFormula { .. }))
-                        if !names.contains(&batch[i])
-                            && find_installed(self.cellar.root_dir(), &batch[i]).is_some() =>
+                        if installed_dependency(&batch[i]) =>
                     {
                         eprintln!("    Keeping installed {} ({e})", batch[i]);
                         continue;
@@ -244,9 +229,7 @@ impl Installer {
                 };
 
                 if select_bottle(&formula).is_err() && !formula.has_source_url() {
-                    if !names.contains(&batch[i])
-                        && find_installed(self.cellar.root_dir(), &batch[i]).is_some()
-                    {
+                    if installed_dependency(&batch[i]) {
                         eprintln!(
                             "    Keeping installed {} (no compatible bottle or source available)",
                             batch[i]

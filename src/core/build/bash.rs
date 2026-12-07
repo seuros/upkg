@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use crate::core::storage::fs_util::StoreContext;
+use crate::core::storage::fs_util::ErrorContext;
 use crate::types::{BuildPlan, Error};
 
 use super::executor::DepInfo;
@@ -118,26 +118,18 @@ const STOCK_LOADABLE_PATHS: &[&str] = &[
     ".",
 ];
 
-pub(super) fn validate(plan: &BuildPlan, source: &str) -> Result<(), Error> {
-    recipe::validate_reviewed(plan, RECIPE, VERSION, SOURCE_SHA256, FORMULA, source)
-}
-
-pub(super) fn check_dependencies(deps: &HashMap<String, DepInfo>) -> Result<(), Error> {
-    recipe::check_dependency_files(RECIPE, deps, DEPENDENCY_FILES)
-}
-
-pub(super) async fn check_linkage(deps: &HashMap<String, DepInfo>) -> Result<(), Error> {
-    recipe::check_linkage(
-        RECIPE,
-        deps,
-        &[
-            ("ncurses", "lib/libncursesw.dylib"),
-            ("readline", "lib/libreadline.dylib"),
-            ("gettext", "lib/libintl.dylib"),
-        ],
-    )
-    .await
-}
+pub(super) const REVIEWED: recipe::Reviewed = recipe::Reviewed {
+    name: RECIPE,
+    version: VERSION,
+    source_sha256: SOURCE_SHA256,
+    formula: FORMULA,
+    dependency_files: DEPENDENCY_FILES,
+    linked_libraries: &[
+        ("ncurses", "lib/libncursesw.dylib"),
+        ("readline", "lib/libreadline.dylib"),
+        ("gettext", "lib/libintl.dylib"),
+    ],
+};
 
 pub(super) async fn execute(
     plan: &BuildPlan,
@@ -225,35 +217,14 @@ fn build_environment(
     deps: &HashMap<String, DepInfo>,
     strchrnul_broken: bool,
 ) -> Result<Vec<(&'static str, OsString)>, Error> {
-    let mut paths = Vec::new();
-    let mut cppflags = Vec::new();
-    let mut ldflags = Vec::new();
-    for name in DEPENDENCIES {
-        let dep = recipe::dependency_path(RECIPE, deps, name)?;
-        paths.push(dep.join("bin"));
-        let (include, lib) = recipe::include_and_lib_flags(dep)?;
-        cppflags.push(include);
-        ldflags.push(lib);
-    }
-    paths.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
-    let path = std::env::join_paths(paths).map_err(|e| Error::ExecutionError {
-        message: format!("invalid bash build PATH: {e}"),
-    })?;
+    let mut env = recipe::clang_environment(RECIPE, deps, DEPENDENCIES, &[])?;
     // Same flags the formula appends: macOS's /bin/bash sources ~/.bashrc for
     // sshd commands, and the loadables path is baked in as a C string.
     let cflags = format!(
         "-O2 -DSSH_SOURCE_BASHRC -DDEFAULT_LOADABLE_BUILTINS_PATH='\"{}\"'",
         loadables_path(prefix)
     );
-    let mut env = vec![
-        ("PATH", path),
-        ("CC", "/usr/bin/clang".into()),
-        ("CFLAGS", cflags.into()),
-        ("CPPFLAGS", cppflags.join(" ").into()),
-        ("LDFLAGS", ldflags.join(" ").into()),
-        ("LC_ALL", "C".into()),
-        ("CONFIG_SITE", "/dev/null".into()),
-    ];
+    env.push(("CFLAGS", cflags.into()));
     if strchrnul_broken {
         // The formula's guard against crashes on macOS 15.0-15.4.
         env.push(("bash_cv_func_strchrnul_works", "no".into()));
@@ -264,11 +235,8 @@ fn build_environment(
 /// `MacOS.version <= :sequoia`. An unreadable version gets the safe answer:
 /// bash's own strchrnul works everywhere.
 fn strchrnul_broken() -> bool {
-    std::process::Command::new("sw_vers")
-        .arg("-productVersion")
-        .output()
-        .ok()
-        .and_then(|output| macos_major(&String::from_utf8_lossy(&output.stdout)))
+    crate::types::formula::bottle::macos_product_version()
+        .and_then(|version| macos_major(&version))
         .is_none_or(|major| major <= 15)
 }
 

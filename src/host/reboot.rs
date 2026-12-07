@@ -123,17 +123,13 @@ fn linux(
                         .into(),
                 ),
                 packages,
-                installed_kernel: kernels
-                    .as_ref()
-                    .and_then(|kernels| kernels.newest(&running)),
+                installed_kernel: newest_installed(kernels.as_ref(), &running),
                 ..RebootStatus::not_required(running)
             },
             Some(Restart {
                 required: false, ..
             }) => RebootStatus {
-                installed_kernel: kernels
-                    .as_ref()
-                    .and_then(|kernels| kernels.newest(&running)),
+                installed_kernel: newest_installed(kernels.as_ref(), &running),
                 ..RebootStatus::not_required(running)
             },
             None => kernel_verdict(running, kernels.as_ref(), Rule::MissingOrNewer, files),
@@ -148,9 +144,7 @@ fn linux(
 }
 
 fn debian(running: String, kernels: Option<&Kernels>, files: &dyn Filesystem) -> RebootStatus {
-    let installed_kernel = kernels
-        .as_ref()
-        .and_then(|kernels| kernels.newest(&running));
+    let installed_kernel = newest_installed(kernels, &running);
     let flag = Path::new(DEBIAN_FLAG);
     if !files.exists(flag) {
         return RebootStatus {
@@ -244,6 +238,10 @@ impl Kernels {
     fn newest(&self, running: &str) -> Option<String> {
         newest_kernel(&self.releases, running)
     }
+}
+
+fn newest_installed(kernels: Option<&Kernels>, running: &str) -> Option<String> {
+    kernels.and_then(|kernels| kernels.newest(running))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

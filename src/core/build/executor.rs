@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use crate::core::storage::fs_util::{ErrorContext, escapes_root};
 use crate::types::{BuildPlan, Error};
 use tokio::fs;
 
@@ -35,22 +36,15 @@ impl BuildExecutor {
     ) -> Result<(), Error> {
         // Reject unsupported formulas before downloading anything or creating
         // the keg, so a refusal leaves no trace in the cellar.
-        let formula_source =
-            fs::read_to_string(formula_rb_path)
-                .await
-                .map_err(|e| Error::FileError {
-                    message: format!("failed to read formula source: {e}"),
-                })?;
+        let formula_source = fs::read_to_string(formula_rb_path)
+            .await
+            .file_context(|| "failed to read formula source")?;
         let native_plan = select_native_build(plan, &formula_source)?;
         match native_plan {
             NativeBuildChoice::Coreutils => {
-                coreutils::check_dependencies(installed_deps)?;
-                coreutils::check_linkage(installed_deps).await?;
+                coreutils::REVIEWED.check_installed(installed_deps).await?
             }
-            NativeBuildChoice::Bash => {
-                bash::check_dependencies(installed_deps)?;
-                bash::check_linkage(installed_deps).await?;
-            }
+            NativeBuildChoice::Bash => bash::REVIEWED.check_installed(installed_deps).await?,
             NativeBuildChoice::FileInstall(_) => {}
         }
 
@@ -66,9 +60,7 @@ impl BuildExecutor {
 
         fs::create_dir_all(&plan.cellar_path)
             .await
-            .map_err(|e| Error::FileError {
-                message: format!("failed to create cellar directory: {e}"),
-            })?;
+            .file_context(|| "failed to create cellar directory")?;
 
         match native_plan {
             NativeBuildChoice::FileInstall(native_plan) => {
@@ -93,9 +85,7 @@ impl BuildExecutor {
         }
         fs::create_dir_all(work_dir)
             .await
-            .map_err(|e| Error::FileError {
-                message: format!("failed to create work directory: {e}"),
-            })
+            .file_context(|| "failed to create work directory")
     }
 
     async fn cleanup_work_dir(&self, work_dir: &Path) {
@@ -113,11 +103,11 @@ pub fn select_native_build(
     formula_source: &str,
 ) -> Result<NativeBuildChoice, Error> {
     if plan.formula_name == "coreutils" {
-        coreutils::validate(plan, formula_source)?;
+        coreutils::REVIEWED.validate(plan, formula_source)?;
         return Ok(NativeBuildChoice::Coreutils);
     }
     if plan.formula_name == "bash" {
-        bash::validate(plan, formula_source)?;
+        bash::REVIEWED.validate(plan, formula_source)?;
         return Ok(NativeBuildChoice::Bash);
     }
 
@@ -203,25 +193,21 @@ async fn install_sources_into(
     sources: &[InstallSource],
     executable_target: bool,
 ) -> Result<(), Error> {
-    fs::create_dir_all(destination)
-        .await
-        .map_err(|e| Error::FileError {
-            message: format!(
-                "failed to create install destination '{}': {e}",
-                destination.display()
-            ),
-        })?;
+    fs::create_dir_all(destination).await.file_context(|| {
+        format!(
+            "failed to create install destination '{}'",
+            destination.display()
+        )
+    })?;
 
     for source in sources {
         let source_path = confined_join(source_root, &source.source, "install source")?;
-        let metadata = fs::symlink_metadata(&source_path)
-            .await
-            .map_err(|e| Error::FileError {
-                message: format!(
-                    "failed to read source '{}' for native install plan: {e}",
-                    source_path.display()
-                ),
-            })?;
+        let metadata = fs::symlink_metadata(&source_path).await.file_context(|| {
+            format!(
+                "failed to read source '{}' for native install plan",
+                source_path.display()
+            )
+        })?;
 
         let default_file_name = source_path.file_name().ok_or_else(|| Error::FileError {
             message: format!(
@@ -248,16 +234,7 @@ async fn install_sources_into(
 /// formula read or move files outside the extracted source or the keg.
 fn confined_join(root: &Path, relative: &str, what: &str) -> Result<PathBuf, Error> {
     let candidate = Path::new(relative);
-    let escapes = candidate.is_absolute()
-        || candidate.components().any(|component| {
-            matches!(
-                component,
-                std::path::Component::ParentDir
-                    | std::path::Component::RootDir
-                    | std::path::Component::Prefix(_)
-            )
-        });
-    if escapes {
+    if escapes_root(candidate) {
         return Err(Error::UnsupportedFormula {
             name: relative.to_string(),
             reason: format!(
@@ -274,9 +251,8 @@ fn is_executable_target(target: InstallTarget) -> bool {
 }
 
 fn ensure_executable(path: &Path) -> Result<(), Error> {
-    let metadata = std::fs::metadata(path).map_err(|e| Error::FileError {
-        message: format!("failed to read installed path '{}': {e}", path.display()),
-    })?;
+    let metadata = std::fs::metadata(path)
+        .file_context(|| format!("failed to read installed path '{}'", path.display()))?;
     if metadata.is_dir() {
         return Ok(());
     }
@@ -289,11 +265,11 @@ fn ensure_executable(path: &Path) -> Result<(), Error> {
         let mode = permissions.mode();
         let executable_bits = (mode & 0o444) >> 2;
         permissions.set_mode(mode | executable_bits);
-        std::fs::set_permissions(path, permissions).map_err(|e| Error::FileError {
-            message: format!(
-                "failed to mark installed path '{}' executable: {e}",
+        std::fs::set_permissions(path, permissions).file_context(|| {
+            format!(
+                "failed to mark installed path '{}' executable",
                 path.display()
-            ),
+            )
         })?;
     }
 
@@ -302,54 +278,46 @@ fn ensure_executable(path: &Path) -> Result<(), Error> {
 
 fn move_path(source: &Path, target: &Path, is_dir: bool) -> Result<(), Error> {
     if let Some(parent) = target.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| Error::FileError {
-            message: format!("failed to create target parent '{}': {e}", parent.display()),
-        })?;
+        std::fs::create_dir_all(parent)
+            .file_context(|| format!("failed to create target parent '{}'", parent.display()))?;
     }
 
     if is_dir && target.exists() {
-        let entries = std::fs::read_dir(source).map_err(|e| Error::FileError {
-            message: format!(
-                "failed to read source directory '{}': {e}",
-                source.display()
-            ),
-        })?;
+        let entries = std::fs::read_dir(source)
+            .file_context(|| format!("failed to read source directory '{}'", source.display()))?;
         for entry in entries {
-            let entry = entry.map_err(|e| Error::FileError {
-                message: format!(
-                    "failed to iterate source directory '{}': {e}",
-                    source.display()
-                ),
+            let entry = entry.file_context(|| {
+                format!("failed to iterate source directory '{}'", source.display())
             })?;
             let child_source = entry.path();
             let child_target = target.join(entry.file_name());
             let child_is_dir = entry
                 .file_type()
-                .map_err(|e| Error::FileError {
-                    message: format!(
-                        "failed to inspect source entry '{}': {e}",
+                .file_context(|| {
+                    format!(
+                        "failed to inspect source entry '{}'",
                         child_source.display()
-                    ),
+                    )
                 })?
                 .is_dir();
             move_path(&child_source, &child_target, child_is_dir)?;
         }
 
-        std::fs::remove_dir(source).map_err(|e| Error::FileError {
-            message: format!(
-                "failed to remove source directory '{}' after move: {e}",
+        std::fs::remove_dir(source).file_context(|| {
+            format!(
+                "failed to remove source directory '{}' after move",
                 source.display()
-            ),
+            )
         })?;
         return Ok(());
     }
 
-    std::fs::rename(source, target).map_err(|e| Error::FileError {
-        message: format!(
-            "failed to move '{}' to '{}': {e}",
+    std::fs::rename(source, target).file_context(|| {
+        format!(
+            "failed to move '{}' to '{}'",
             source.display(),
             target.display()
-        ),
+        )
     })
 }
 

@@ -2,9 +2,9 @@
 //! Updating the source, patch, or formula logic requires reviewing this recipe.
 use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::core::storage::fs_util::StoreContext;
+use crate::core::storage::fs_util::ErrorContext;
 use crate::types::{BuildPlan, Error};
 
 use super::executor::DepInfo;
@@ -23,33 +23,21 @@ const DEPENDENCY_FILES: &[(&str, &str)] = &[
 ];
 const RECIPE: &str = "coreutils";
 
-pub(super) fn validate(plan: &BuildPlan, source: &str) -> Result<(), Error> {
-    recipe::validate_reviewed(plan, RECIPE, "9.12_1", SOURCE_SHA256, FORMULA, source)
-}
+pub(super) const REVIEWED: recipe::Reviewed = recipe::Reviewed {
+    name: RECIPE,
+    version: "9.12_1",
+    source_sha256: SOURCE_SHA256,
+    formula: FORMULA,
+    dependency_files: DEPENDENCY_FILES,
+    linked_libraries: &[
+        ("gmp", "lib/libgmp.dylib"),
+        ("openssl@4", "lib/libcrypto.dylib"),
+    ],
+};
 
 #[cfg(test)]
 fn formula_tokens(source: &str) -> Result<Vec<(String, String)>, Error> {
     recipe::formula_tokens(RECIPE, source)
-}
-
-pub(super) fn check_dependencies(deps: &HashMap<String, DepInfo>) -> Result<(), Error> {
-    recipe::check_dependency_files(RECIPE, deps, DEPENDENCY_FILES)
-}
-
-fn dependency_path<'a>(deps: &'a HashMap<String, DepInfo>, name: &str) -> Result<&'a Path, Error> {
-    recipe::dependency_path(RECIPE, deps, name)
-}
-
-pub(super) async fn check_linkage(deps: &HashMap<String, DepInfo>) -> Result<(), Error> {
-    recipe::check_linkage(
-        RECIPE,
-        deps,
-        &[
-            ("gmp", "lib/libgmp.dylib"),
-            ("openssl@4", "lib/libcrypto.dylib"),
-        ],
-    )
-    .await
 }
 
 #[cfg(test)]
@@ -123,35 +111,14 @@ async fn build(
 fn build_environment(
     deps: &HashMap<String, DepInfo>,
 ) -> Result<Vec<(&'static str, OsString)>, Error> {
-    let mut paths = Vec::new();
-    let mut cppflags = Vec::new();
-    let mut ldflags = Vec::new();
-    for name in DEPENDENCIES {
-        let dep = dependency_path(deps, name)?;
-        paths.push(dep.join("bin"));
-        if *name == "texinfo" {
-            continue;
-        }
-        let (include, lib) = recipe::include_and_lib_flags(dep)?;
-        cppflags.push(include);
-        ldflags.push(lib);
-    }
-    paths.extend(["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from));
-    let path = std::env::join_paths(paths).map_err(|e| Error::ExecutionError {
-        message: format!("invalid coreutils build PATH: {e}"),
-    })?;
-    Ok(vec![
-        ("PATH", path),
-        ("CC", "/usr/bin/clang".into()),
+    let mut env = recipe::clang_environment(RECIPE, deps, DEPENDENCIES, &["texinfo"])?;
+    env.extend([
         ("CXX", "/usr/bin/clang++".into()),
         // Never use -march=native: the formula requests runtime CPU detection.
         ("CFLAGS", "-O2".into()),
         ("CXXFLAGS", "-O2".into()),
-        ("CPPFLAGS", cppflags.join(" ").into()),
-        ("LDFLAGS", ldflags.join(" ").into()),
-        ("LC_ALL", "C".into()),
-        ("CONFIG_SITE", "/dev/null".into()),
-    ])
+    ]);
+    Ok(env)
 }
 
 async fn run(

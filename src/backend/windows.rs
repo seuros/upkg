@@ -1,4 +1,4 @@
-use crate::backend::{CommandSpec, PackageManager, command_exists};
+use crate::backend::{CommandSpec, PackageManager, first_present};
 use crate::error::UpkgError;
 
 pub enum WindowsManager {
@@ -7,16 +7,10 @@ pub enum WindowsManager {
 }
 
 pub fn detect() -> Result<WindowsManager, UpkgError> {
-    if command_exists("winget") {
-        return Ok(WindowsManager::Winget);
-    }
-    if command_exists("choco") {
-        return Ok(WindowsManager::Choco);
-    }
-
-    Err(UpkgError::Unsupported(
+    first_present(
+        [WindowsManager::Winget, WindowsManager::Choco],
         "no supported package manager found (winget/choco)",
-    ))
+    )
 }
 
 impl PackageManager for WindowsManager {

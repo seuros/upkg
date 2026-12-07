@@ -21,13 +21,17 @@ const MACOS_CODENAMES_NEWEST_FIRST: &[&str] = &[
 ];
 
 #[cfg(target_os = "macos")]
-fn current_macos_codename() -> Option<&'static str> {
+pub(crate) fn macos_product_version() -> Option<String> {
     let output = std::process::Command::new("sw_vers")
         .arg("-productVersion")
         .output()
         .ok()?;
-    let version = String::from_utf8_lossy(&output.stdout);
-    codename_for_product_version(version.trim())
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+#[cfg(target_os = "macos")]
+fn current_macos_codename() -> Option<&'static str> {
+    codename_for_product_version(&macos_product_version()?)
 }
 
 #[cfg(target_os = "macos")]

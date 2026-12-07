@@ -1,4 +1,4 @@
-use crate::backend::{CommandSpec, PackageManager, command_exists};
+use crate::backend::{CommandSpec, PackageManager, first_present};
 use crate::error::UpkgError;
 
 pub enum AndroidManager {
@@ -7,17 +7,10 @@ pub enum AndroidManager {
 }
 
 pub fn detect() -> Result<AndroidManager, UpkgError> {
-    if command_exists("pkg") {
-        return Ok(AndroidManager::Pkg);
-    }
-
-    if command_exists("apt") {
-        return Ok(AndroidManager::Apt);
-    }
-
-    Err(UpkgError::Unsupported(
+    first_present(
+        [AndroidManager::Pkg, AndroidManager::Apt],
         "no supported Android package manager found (pkg/apt)",
-    ))
+    )
 }
 
 /// `check` on Termux: the one platform it covers outside the host library,

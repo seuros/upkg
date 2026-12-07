@@ -57,31 +57,31 @@ host = ["dep:serde", "dep:toml"]
 
 [dependencies]
 serde = { version = "1.0.229", features = ["derive"], optional = true }
-serde_json = { version = "1.0.151", optional = true }
-toml = { version = "1.1.6", default-features = false, features = ["std", "serde", "parse"], optional = true }
-usage-rs = { version = "6.12.0", default-features = false, features = ["help", "diagnostics", "completions"], optional = true }
+serde_json = { version = "1.0.154", optional = true }
+toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "parse"], optional = true }
+usage-rs = { version = "7.5.0", default-features = false, features = ["help", "diagnostics", "completions"], optional = true }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
-tokio = { version = "1.53.2", features = ["rt-multi-thread", "macros", "sync", "fs", "process"], optional = true }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "fs", "process"], optional = true }
 rama = { version = "0.4.0", features = ["http-backend", "tcp", "dns", "rustls", "ring"], optional = true }
-flate2 = { version = "1.1.10", optional = true }
+flate2 = { version = "1.1.11", optional = true }
 tar = { version = "0.4.46", optional = true }
-sha2 = { version = "0.11.0", optional = true }
-url = { version = "2.5.8", optional = true }
+sha2 = { version = "0.11.3", optional = true }
+url = { version = "2.5.9", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-console = { version = "0.16.6", optional = true }
+console = { version = "0.16.7", optional = true }
 indicatif = { version = "0.18.6", optional = true }
 xz2 = { version = "0.1.7", features = ["static"], optional = true }
-zstd = { version = "0.14.0", default-features = false, optional = true }
-zip = { version = "8.6.0", default-features = false, features = ["deflate"], optional = true }
-rusqlite = { version = "0.40.2", optional = true }
+zstd = { version = "0.14.5", default-features = false, optional = true }
+zip = { version = "9.9.0", default-features = false, features = ["deflate"], optional = true }
+rusqlite = { version = "0.43.0", optional = true }
 futures-util = { version = "0.3.34", optional = true }
 rayon = { version = "1.12.0", optional = true }
-walkdir = { version = "2.5.0", optional = true }
-tree-sitter = { version = "0.27.0", optional = true }
+walkdir = { version = "2.5.1", optional = true }
+tree-sitter = { version = "0.27.2", optional = true }
 tree-sitter-ruby = { version = "0.23.1", optional = true }
-chrono-machines = { version = "0.8.0", features = ["async"], optional = true }
+chrono-machines = { version = "0.13.0", optional = true }
 shlex = { version = "2.0.1", optional = true }
 
 [lints.rust]
@@ -102,8 +102,8 @@ panic = "abort"
 strip = true
 
 [dev-dependencies]
-rstest = { version = "0.27.0", default-features = false }
-serde_json = "1.0.151"
+rstest = { version = "0.29.1", default-features = false }
+serde_json = "1.0.154"
 
 [target.'cfg(target_os = "macos")'.dev-dependencies]
 tempfile = "3.27.0"

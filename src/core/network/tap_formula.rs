@@ -37,8 +37,12 @@ pub fn parse_tap_formula_ruby(spec: &TapFormulaRef, source: &str) -> Result<Form
 
     let stable = parse_version(&parsed, formula_body).unwrap_or_else(|| "0".to_string());
     let revision = parse_revision(&parsed, formula_body).unwrap_or(0);
-    let dependencies = parse_runtime_dependencies(&parsed, formula_body);
-    let build_dependencies = parse_build_dependencies(&parsed, formula_body);
+    let dependencies = parse_dependencies(&parsed, formula_body, |tags| {
+        !tags.iter().any(|tag| tag == "build" || tag == "test")
+    });
+    let build_dependencies = parse_dependencies(&parsed, formula_body, |tags| {
+        tags.iter().any(|tag| tag == "build")
+    });
     let parsed_source_url = parse_source_url(&parsed, formula_body);
     let bottle = parse_bottle(spec, &parsed, formula_body, &stable, revision);
 
@@ -109,15 +113,12 @@ impl<'a> ParsedTapFormula<'a> {
 
 fn parse_version(parsed: &ParsedTapFormula<'_>, body: Option<Node<'_>>) -> Option<String> {
     let body = body?;
-    let version = find_top_level_call(body, parsed.source_bytes(), "version")
-        .and_then(|call| first_string_argument(call, parsed.source_bytes()));
-    if version.is_some() {
-        return version;
-    }
-
-    find_top_level_call(body, parsed.source_bytes(), "url")
-        .and_then(|call| first_string_argument(call, parsed.source_bytes()))
-        .and_then(|url| infer_version_from_url(&url))
+    let source = parsed.source_bytes();
+    let string_of = |method| {
+        find_top_level_call(body, source, method)
+            .and_then(|call| first_string_argument(call, source))
+    };
+    string_of("version").or_else(|| string_of("url").and_then(|url| infer_version_from_url(&url)))
 }
 
 fn infer_version_from_url(url: &str) -> Option<String> {
@@ -158,48 +159,18 @@ fn parse_revision(parsed: &ParsedTapFormula<'_>, body: Option<Node<'_>>) -> Opti
         .and_then(|call| first_integer_argument(call, parsed.source_bytes()))
 }
 
-fn parse_runtime_dependencies(
+fn parse_dependencies(
     parsed: &ParsedTapFormula<'_>,
     body: Option<Node<'_>>,
+    wanted: impl Fn(&[String]) -> bool,
 ) -> Vec<String> {
-    let mut deps = Vec::new();
-
-    for call in top_level_calls(body, parsed.source_bytes()) {
-        if call_method(call, parsed.source_bytes()) != Some("depends_on") {
-            continue;
-        }
-        let Some(dep) = dependency_name(call, parsed.source_bytes()) else {
-            continue;
-        };
-        let tags = dependency_tags(call, parsed.source_bytes());
-        if !tags.iter().any(|tag| tag == "build" || tag == "test") {
-            deps.push(dep);
-        }
-    }
-
-    deps.sort_unstable();
-    deps.dedup();
-    deps
-}
-
-fn parse_build_dependencies(parsed: &ParsedTapFormula<'_>, body: Option<Node<'_>>) -> Vec<String> {
-    let mut deps = Vec::new();
-
-    for call in top_level_calls(body, parsed.source_bytes()) {
-        if call_method(call, parsed.source_bytes()) != Some("depends_on") {
-            continue;
-        }
-        let Some(dep) = dependency_name(call, parsed.source_bytes()) else {
-            continue;
-        };
-        if dependency_tags(call, parsed.source_bytes())
-            .iter()
-            .any(|tag| tag == "build")
-        {
-            deps.push(dep);
-        }
-    }
-
+    let source = parsed.source_bytes();
+    let mut deps: Vec<String> = top_level_calls(body, source)
+        .into_iter()
+        .filter(|call| call_method(*call, source) == Some("depends_on"))
+        .filter(|call| wanted(&dependency_tags(*call, source)))
+        .filter_map(|call| dependency_name(call, source))
+        .collect();
     deps.sort_unstable();
     deps.dedup();
     deps
@@ -298,10 +269,14 @@ fn top_level_calls<'a>(body: Option<Node<'a>>, source: &'a [u8]) -> Vec<Node<'a>
     calls
 }
 
-fn find_top_level_call<'a>(body: Node<'a>, source: &'a [u8], method: &str) -> Option<Node<'a>> {
-    top_level_calls(Some(body), source)
+fn named_call<'a>(calls: Vec<Node<'a>>, source: &'a [u8], method: &str) -> Option<Node<'a>> {
+    calls
         .into_iter()
         .find(|call| call_method(*call, source) == Some(method))
+}
+
+fn find_top_level_call<'a>(body: Node<'a>, source: &'a [u8], method: &str) -> Option<Node<'a>> {
+    named_call(top_level_calls(Some(body), source), source, method)
 }
 
 fn descendant_calls<'a>(node: Node<'a>, source: &'a [u8]) -> Vec<Node<'a>> {
@@ -324,9 +299,7 @@ fn descendant_calls<'a>(node: Node<'a>, source: &'a [u8]) -> Vec<Node<'a>> {
 }
 
 fn find_descendant_call<'a>(node: Node<'a>, source: &'a [u8], method: &str) -> Option<Node<'a>> {
-    descendant_calls(node, source)
-        .into_iter()
-        .find(|call| call_method(*call, source) == Some(method))
+    named_call(descendant_calls(node, source), source, method)
 }
 
 fn call_method<'a>(node: Node<'a>, source: &'a [u8]) -> Option<&'a str> {

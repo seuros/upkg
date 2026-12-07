@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::core::cellar::materialize::Cellar;
 use crate::core::progress::InstallProgress;
-use crate::core::storage::fs_util::StoreContext;
+use crate::core::storage::fs_util::ErrorContext;
 use crate::core::storage::receipt::find_installed;
 use crate::types::{BuildPlan, Error, InstallMethod};
 
@@ -32,9 +32,8 @@ impl Installer {
                 continue;
             };
             let formula_rb = self.fetch_formula_source(item).await?;
-            let source = fs::read_to_string(&formula_rb).map_err(|e| Error::FileError {
-                message: format!("failed to read formula source: {e}"),
-            })?;
+            let source =
+                fs::read_to_string(&formula_rb).file_context(|| "failed to read formula source")?;
             crate::core::build::executor::select_native_build(build_plan, &source)?;
         }
         Ok(())
@@ -104,33 +103,26 @@ impl Installer {
                 .expect("store dir always has a root parent")
                 .to_path_buf(),
         );
-        if let Err(build_err) = executor
+        let built = match executor
             .execute(&build_plan, &formula_rb, &installed_deps)
             .await
         {
-            self.rollback_source_keg(
-                &keg_path,
-                previous_keg_backup.as_deref(),
-                install_name,
-                formula_name,
-                &version,
-            )?;
-            return Err(build_err);
-        }
-
-        report(InstallProgress::UnpackCompleted {
-            name: formula_name.clone(),
-        });
-
-        let store_key = format!("source:{formula_name}:{version}");
-        if let Err(e) = self.finalize_keg(
-            &keg_path,
-            install_name,
-            formula_name,
-            &version,
-            &store_key,
-            &item.formula.post_install_steps,
-        ) {
+            Ok(()) => {
+                report(InstallProgress::UnpackCompleted {
+                    name: formula_name.clone(),
+                });
+                self.finalize_keg(
+                    &keg_path,
+                    install_name,
+                    formula_name,
+                    &version,
+                    &format!("source:{formula_name}:{version}"),
+                    &item.formula.post_install_steps,
+                )
+            }
+            Err(e) => Err(e),
+        };
+        if let Err(e) = built {
             self.rollback_source_keg(
                 &keg_path,
                 previous_keg_backup.as_deref(),

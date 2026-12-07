@@ -1,4 +1,4 @@
-use crate::core::storage::fs_util::StoreContext;
+use crate::core::storage::fs_util::ErrorContext;
 use crate::types::Error;
 use std::fs;
 use std::io;

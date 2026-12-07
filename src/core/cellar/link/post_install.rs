@@ -193,9 +193,7 @@ impl Linker {
                     ..
                 } => {
                     let (src, dst) = self.symlink_paths(&vars, source, target)?;
-                    if read_link_resolved(&dst).is_ok_and(|old| same_path(&old, &src)) {
-                        fs::remove_file(dst).map_err(store_err)?;
-                    }
+                    remove_link_to(&dst, &src)?;
                 }
                 // What a script wrote (a CA bundle) stays, as with Homebrew.
                 PostInstallStep::MkdirP { .. }
@@ -489,6 +487,13 @@ fn check_post_install_source(keg: &Path, src: &Path) -> Result<(), Error> {
     Ok(())
 }
 
+fn remove_link_to(link: &Path, target: &Path) -> Result<(), Error> {
+    if read_link_resolved(link).is_ok_and(|old| same_path(&old, target)) {
+        fs::remove_file(link).map_err(store_err)?;
+    }
+    Ok(())
+}
+
 fn remove_runtime_tree(src: &Path, dst: &Path) -> Result<(), Error> {
     if !dst.exists() {
         return Ok(());
@@ -498,9 +503,7 @@ fn remove_runtime_tree(src: &Path, dst: &Path) -> Result<(), Error> {
         let src_path = src.join(entry.file_name());
         let dst_path = entry.path();
         if dst_path.is_symlink() {
-            if read_link_resolved(&dst_path).is_ok_and(|old| same_path(&old, &src_path)) {
-                fs::remove_file(dst_path).map_err(store_err)?;
-            }
+            remove_link_to(&dst_path, &src_path)?;
         } else if dst_path.is_dir() {
             remove_runtime_tree(&src_path, &dst_path)?;
         }

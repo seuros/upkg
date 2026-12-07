@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use crate::core::installer::install::{Installer, create_installer};
 use crate::core::network::api::ApiClient;
+use crate::core::storage::fs_util::ErrorContext;
 use crate::package_ref::{is_cask_name, normalize_app_name};
 use crate::types::Error;
 
@@ -244,30 +245,29 @@ const RANK_NAME_SUBSTR: u8 = 2;
 const RANK_ALIAS_SUBSTR: u8 = 3;
 const RANK_DESC_ONLY: u8 = 4;
 
+fn parse_index(body: &str, kind: &str) -> Result<Vec<serde_json::Value>, Error> {
+    serde_json::from_str(body).map_err(|e| Error::NetworkFailure {
+        message: format!("failed to parse {kind} index: {e}"),
+    })
+}
+
+fn str_field<'a>(entry: &'a serde_json::Value, key: &str) -> Option<&'a str> {
+    entry.get(key).and_then(serde_json::Value::as_str)
+}
+
 fn score_formulae(body: &str, needle: &str, exact: bool) -> Result<Vec<(u8, SearchHit)>, Error> {
-    let array: Vec<serde_json::Value> =
-        serde_json::from_str(body).map_err(|e| Error::NetworkFailure {
-            message: format!("failed to parse formula index: {e}"),
-        })?;
     let mut hits = Vec::new();
-    for entry in array.iter() {
-        let name = entry
-            .get("name")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
+    for entry in &parse_index(body, "formula")? {
+        let name = str_field(entry, "name").unwrap_or_default();
         if name.is_empty() {
             continue;
         }
-        let full_name = entry
-            .get("full_name")
-            .and_then(|v| v.as_str())
-            .unwrap_or(name);
-        let desc = entry.get("desc").and_then(|v| v.as_str()).unwrap_or("");
+        let full_name = str_field(entry, "full_name").unwrap_or(name);
+        let desc = str_field(entry, "desc").unwrap_or_default();
         let version = entry
             .get("versions")
-            .and_then(|v| v.get("stable"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
+            .and_then(|v| str_field(v, "stable"))
+            .unwrap_or_default()
             .to_string();
         let aliases: Vec<&str> = str_array(entry, "aliases");
         let oldnames: Vec<&str> = str_array(entry, "oldnames");
@@ -280,25 +280,14 @@ fn score_formulae(body: &str, needle: &str, exact: bool) -> Result<Vec<(u8, Sear
 }
 
 fn score_casks(body: &str, needle: &str, exact: bool) -> Result<Vec<(u8, SearchHit)>, Error> {
-    let array: Vec<serde_json::Value> =
-        serde_json::from_str(body).map_err(|e| Error::NetworkFailure {
-            message: format!("failed to parse cask index: {e}"),
-        })?;
     let mut hits = Vec::new();
-    for entry in array.iter() {
-        let token = entry
-            .get("token")
-            .and_then(|v| v.as_str())
-            .unwrap_or_default();
+    for entry in &parse_index(body, "cask")? {
+        let token = str_field(entry, "token").unwrap_or_default();
         if token.is_empty() {
             continue;
         }
-        let desc = entry.get("desc").and_then(|v| v.as_str()).unwrap_or("");
-        let version = entry
-            .get("version")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+        let desc = str_field(entry, "desc").unwrap_or_default();
+        let version = str_field(entry, "version").unwrap_or_default().to_string();
         let names = str_array(entry, "name");
 
         if let Some(rank) = score_hit(needle, exact, token, token, &names, &[], desc) {
@@ -397,9 +386,8 @@ pub fn installed_names(options: &InstallOptions) -> Result<Vec<String>, Error> {
     match std::fs::read_dir(&cellar) {
         Ok(entries) => {
             for entry in entries {
-                let entry = entry.map_err(|e| Error::FileError {
-                    message: format!("failed to read '{}': {e}", cellar.display()),
-                })?;
+                let entry =
+                    entry.file_context(|| format!("failed to read '{}'", cellar.display()))?;
                 names.push(entry.file_name().to_string_lossy().into_owned());
             }
         }

@@ -8,20 +8,24 @@ pub fn is_available() -> bool {
     Path::new(RVN_PATH).is_file()
 }
 
+fn rvn(args: &[&str], packages: &[String]) -> CommandSpec {
+    CommandSpec::with_packages(RVN_PATH, args, packages)
+}
+
 pub fn install_spec(packages: &[String]) -> CommandSpec {
-    CommandSpec::with_packages(RVN_PATH, &["install", "-y"], packages)
+    rvn(&["install", "-y"], packages)
 }
 
 pub fn uninstall_spec(packages: &[String]) -> CommandSpec {
-    CommandSpec::with_packages(RVN_PATH, &["remove", "-y"], packages)
+    rvn(&["remove", "-y"], packages)
 }
 
 pub fn upgrade_spec(packages: &[String]) -> CommandSpec {
-    CommandSpec::with_packages(RVN_PATH, &["upgrade", "-y"], packages)
+    rvn(&["upgrade", "-y"], packages)
 }
 
 pub fn list_spec() -> CommandSpec {
-    CommandSpec::with_packages(RVN_PATH, &["info", "-a"], &[])
+    rvn(&["info", "-a"], &[])
 }
 
 pub fn search_spec(query: &str, exact: bool) -> Result<CommandSpec, UpkgError> {
@@ -30,7 +34,7 @@ pub fn search_spec(query: &str, exact: bool) -> Result<CommandSpec, UpkgError> {
     } else {
         &["search", query]
     };
-    Ok(CommandSpec::with_packages(RVN_PATH, args, &[]))
+    Ok(rvn(args, &[]))
 }
 
 #[cfg(test)]

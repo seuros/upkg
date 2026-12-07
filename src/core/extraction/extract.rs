@@ -7,7 +7,7 @@ use tar::Archive;
 use xz2::read::XzDecoder;
 use zstd::stream::read::Decoder as ZstdDecoder;
 
-use crate::core::storage::fs_util::StoreContext;
+use crate::core::storage::fs_util::ErrorContext;
 use crate::types::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,6 +19,13 @@ enum CompressionFormat {
     Unknown,
 }
 
+const MAGIC_BYTES: &[(&[u8], CompressionFormat)] = &[
+    (&[0x1f, 0x8b], CompressionFormat::Gzip),
+    (&[0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00], CompressionFormat::Xz),
+    (&[0x28, 0xb5, 0x2f, 0xfd], CompressionFormat::Zstd),
+    (&[0x50, 0x4b, 0x03, 0x04], CompressionFormat::Zip),
+];
+
 fn detect_compression(path: &Path) -> Result<CompressionFormat, Error> {
     let mut file = File::open(path).store_context(|| "failed to open tarball")?;
 
@@ -27,27 +34,11 @@ fn detect_compression(path: &Path) -> Result<CompressionFormat, Error> {
         .read(&mut magic)
         .store_context(|| "failed to read magic bytes")?;
 
-    if bytes_read < 2 {
-        return Ok(CompressionFormat::Unknown);
-    }
-
-    if magic[0] == 0x1f && magic[1] == 0x8b {
-        return Ok(CompressionFormat::Gzip);
-    }
-
-    if bytes_read >= 6 && magic[0..6] == [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0x00] {
-        return Ok(CompressionFormat::Xz);
-    }
-
-    if bytes_read >= 4 && magic[0..4] == [0x28, 0xb5, 0x2f, 0xfd] {
-        return Ok(CompressionFormat::Zstd);
-    }
-
-    if bytes_read >= 4 && magic[0..4] == [0x50, 0x4b, 0x03, 0x04] {
-        return Ok(CompressionFormat::Zip);
-    }
-
-    Ok(CompressionFormat::Unknown)
+    let head = &magic[..bytes_read];
+    Ok(MAGIC_BYTES
+        .iter()
+        .find(|(prefix, _)| head.starts_with(prefix))
+        .map_or(CompressionFormat::Unknown, |(_, format)| *format))
 }
 
 pub fn extract_tarball(tarball_path: &Path, dest_dir: &Path) -> Result<(), Error> {
@@ -61,24 +52,15 @@ pub fn extract_archive(archive_path: &Path, dest_dir: &Path) -> Result<(), Error
     let reader = BufReader::new(file);
 
     match format {
-        CompressionFormat::Gzip => {
-            let decoder = GzDecoder::new(reader);
-            extract_tar_archive(decoder, dest_dir)
+        CompressionFormat::Gzip | CompressionFormat::Unknown => {
+            extract_tar_archive(GzDecoder::new(reader), dest_dir)
         }
-        CompressionFormat::Xz => {
-            let decoder = XzDecoder::new(reader);
-            extract_tar_archive(decoder, dest_dir)
-        }
-        CompressionFormat::Zstd => {
-            let decoder =
-                ZstdDecoder::new(reader).store_context(|| "failed to create zstd decoder")?;
-            extract_tar_archive(decoder, dest_dir)
-        }
+        CompressionFormat::Xz => extract_tar_archive(XzDecoder::new(reader), dest_dir),
+        CompressionFormat::Zstd => extract_tar_archive(
+            ZstdDecoder::new(reader).store_context(|| "failed to create zstd decoder")?,
+            dest_dir,
+        ),
         CompressionFormat::Zip => extract_zip_archive(archive_path, dest_dir),
-        CompressionFormat::Unknown => {
-            let decoder = GzDecoder::new(reader);
-            extract_tar_archive(decoder, dest_dir)
-        }
     }
 }
 

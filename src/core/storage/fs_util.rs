@@ -4,18 +4,53 @@ use std::path::{Path, PathBuf};
 
 use crate::types::Error;
 
-/// Turn a failed filesystem operation into `Error::StoreCorruption` with a
+/// Turn a failed filesystem operation into an `Error` with a
 /// `"<context>: <cause>"` message. The context is only built on failure.
-pub(crate) trait StoreContext<T> {
+pub(crate) trait ErrorContext<T> {
     fn store_context<C: Display>(self, context: impl FnOnce() -> C) -> Result<T, Error>;
+    fn file_context<C: Display>(self, context: impl FnOnce() -> C) -> Result<T, Error>;
 }
 
-impl<T, E: Display> StoreContext<T> for Result<T, E> {
+impl<T, E: Display> ErrorContext<T> for Result<T, E> {
     fn store_context<C: Display>(self, context: impl FnOnce() -> C) -> Result<T, Error> {
         self.map_err(|e| Error::StoreCorruption {
-            message: format!("{}: {e}", context()),
+            message: contextual(context, e),
         })
     }
+
+    fn file_context<C: Display>(self, context: impl FnOnce() -> C) -> Result<T, Error> {
+        self.map_err(|e| Error::FileError {
+            message: contextual(context, e),
+        })
+    }
+}
+
+fn contextual<C: Display>(context: impl FnOnce() -> C, cause: impl Display) -> String {
+    format!("{}: {cause}", context())
+}
+
+pub(crate) fn shell_quote(value: &str) -> Result<String, String> {
+    shlex::try_quote(value)
+        .map(std::borrow::Cow::into_owned)
+        .map_err(|e| format!("value cannot be shell quoted: {e}"))
+}
+
+pub(crate) fn shell_quote_path(path: &Path) -> Result<String, String> {
+    path.to_str()
+        .ok_or_else(|| format!("path is not valid UTF-8: {}", path.display()))
+        .and_then(shell_quote)
+}
+
+pub(crate) fn escapes_root(path: &Path) -> bool {
+    path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
 }
 
 /// Paths of the entries in `dir`, for best-effort scans.
