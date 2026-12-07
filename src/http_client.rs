@@ -4,7 +4,7 @@ use rama::{
     http::{
         HeaderValue, Request, Response, StatusCode,
         client::EasyHttpWebClient,
-        header::{AUTHORIZATION, AsHeaderName, LOCATION, USER_AGENT},
+        header::{AUTHORIZATION, LOCATION, USER_AGENT},
         service::client::HttpClientExt,
     },
     rt::Executor,
@@ -91,7 +91,8 @@ fn build_client(pooled: bool) -> RamaClient {
     }
 }
 
-pub fn header<K: AsHeaderName>(response: &Response, name: K) -> Option<&str> {
+#[cfg(target_os = "macos")]
+pub fn header<K: rama::http::header::AsHeaderName>(response: &Response, name: K) -> Option<&str> {
     response.headers().get(name).and_then(|v| v.to_str().ok())
 }
 
