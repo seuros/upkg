@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.2](https://github.com/seuros/upkg/compare/upkg-v0.21.1...upkg-v0.21.2) (2026-12-07)
+
+
+### Bug Fixes
+
+* **http:** gate header helper to macOS, its only callers ([689bf45](https://github.com/seuros/upkg/commit/689bf45755f7aee9f21c17833b37e8d494767798))
+
 ## [0.21.1](https://github.com/seuros/upkg/compare/upkg-v0.21.0...upkg-v0.21.1) (2026-11-27)
 
 
