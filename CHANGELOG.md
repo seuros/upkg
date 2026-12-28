@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.21.3](https://github.com/seuros/upkg/compare/upkg-v0.21.2...upkg-v0.21.3) (2026-12-28)
+
+
+### Bug Fixes
+
+* avoid GitHub API release lookup in the installer ([#42](https://github.com/seuros/upkg/issues/42)) ([da4b19a](https://github.com/seuros/upkg/commit/da4b19ad77f40ef2e17100f68999e400d4e70e43))
+
 ## [0.21.2](https://github.com/seuros/upkg/compare/upkg-v0.21.1...upkg-v0.21.2) (2026-12-07)
 
 
