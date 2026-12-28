@@ -1,13 +1,13 @@
 use rama::{
     Service,
     error::extra::OpaqueError,
+    graceful::WeakScope,
     http::{
         HeaderValue, Request, Response, StatusCode,
         client::EasyHttpWebClient,
         header::{AUTHORIZATION, LOCATION, USER_AGENT},
         service::client::HttpClientExt,
     },
-    rt::Executor,
     service::BoxService,
     tls::client::TlsClientConfig,
 };
@@ -74,13 +74,12 @@ pub struct RedirectHeaders {
 }
 
 fn build_client(pooled: bool) -> RamaClient {
-    let connector = EasyHttpWebClient::connector_builder()
+    let connector = EasyHttpWebClient::connector_builder(WeakScope::detached())
         .with_default_transport_connector()
         .with_default_dns_connector()
-        .without_tls_proxy_support()
-        .with_proxy_support()
+        .with_default_proxy_support()
         .with_tls_support_using_rustls(TlsClientConfig::default_http())
-        .with_default_http_connector(Executor::default());
+        .with_default_http_connector();
     if pooled {
         connector
             .with_default_connection_pool()
