@@ -2,6 +2,7 @@
 set -eu
 
 REPO="seuros/upkg"
+RELEASE_VERSION="0.21.2" # x-release-please-version
 INSTALL_DIR="${UPKG_INSTALL_DIR:-/usr/local/bin}"
 BINARY="upkg"
 
@@ -42,14 +43,9 @@ main() {
 
     say "detected target: $target"
 
-    # GitHub pretty-prints JSON for curl but sends one line to other clients
-    # (FreeBSD fetch): split on commas so tag_name gets a line of its own.
-    tag="$(download "https://api.github.com/repos/${REPO}/releases/latest" - \
-        | tr ',' '\n' | grep '"tag_name"' | head -1 | cut -d'"' -f4)"
-    [ -z "$tag" ] && err "failed to fetch latest release tag"
-
-    version="${tag#upkg-}"
-    say "latest release: $version"
+    # Shared CI runners can exhaust GitHub's unauthenticated API quota.
+    version="v${RELEASE_VERSION}"
+    tag="upkg-${version}"
 
     archive="${tag}-${target}.tar.gz"
     url="https://github.com/${REPO}/releases/download/${tag}/${archive}"
