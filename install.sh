@@ -2,7 +2,7 @@
 set -eu
 
 REPO="seuros/upkg"
-RELEASE_VERSION="0.21.2" # x-release-please-version
+RELEASE_VERSION="0.21.3" # x-release-please-version
 INSTALL_DIR="${UPKG_INSTALL_DIR:-/usr/local/bin}"
 BINARY="upkg"
 
